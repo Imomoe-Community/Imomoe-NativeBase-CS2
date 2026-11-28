@@ -1,6 +1,6 @@
 {
   "$schema": "https://raw.githubusercontent.com/untrustedmodders/plugify/refs/tags/v3.1.0/schemas/plugin.schema.json",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "name": "imomoe_native_base",
   "description": "Shared Source 2 engine bridges for Imomoe plugins",
   "author": "Mai Ooizumi",
@@ -147,6 +147,24 @@
       "retType": { "type": "bool" }
     },
     {
+      "name": "HasAttackInputFilterSupport",
+      "funcName": "HasAttackInputFilterSupport",
+      "group": "TargetAttack",
+      "paramTypes": [],
+      "retType": { "type": "bool" }
+    },
+    {
+      "name": "SetAttackInputFilterCallback",
+      "funcName": "SetAttackInputFilterCallback",
+      "group": "TargetAttack",
+      "description": "Registers a game-thread callback before player command simulation. Its primary and secondary suppression bits are combined with the legacy target attack policy.",
+      "paramTypes": [
+        { "name": "enabled", "type": "bool", "ref": false },
+        { "name": "callback", "type": "function", "prototype": "AttackInputFilterCallback", "ref": false }
+      ],
+      "retType": { "type": "bool" }
+    },
+    {
       "name": "HasChronoAttackSupport",
       "funcName": "HasChronoAttackSupport",
       "group": "Chrono",
@@ -252,7 +270,7 @@
       "name": "CanCreateGrenadeProjectile",
       "funcName": "CanCreateGrenadeProjectile",
       "group": "Grenades",
-      "description": "Checks one projectile factory: smoke (1), Molotov (2), or HE (4). The optional rain policy also requires exact inferno lineage.",
+      "description": "Checks one projectile factory: smoke (1), Molotov (2), incendiary (3), HE (4), flashbang (5), or decoy (6). Rain self-damage requires Molotov or incendiary support with exact inferno lineage.",
       "paramTypes": [
         {
           "name": "kind",
@@ -271,7 +289,7 @@
       "name": "CreateGrenadeProjectile",
       "funcName": "CreateGrenadeProjectile",
       "group": "Grenades",
-      "description": "Spawns a native projectile on the game thread. Velocity is in units per second. Thrower is a complete pawn handle, or -1 for world-attributed Molotov. Rain self-damage is opt-in for pawn-attributed Molotov only. Returns a complete entity handle or -1.",
+      "description": "Spawns any of the six native grenade kinds on the game thread. Velocity is in units per second. Use a complete pawn handle for player attribution or -1 for world attribution. Rain self-damage is opt-in and requires a pawn-attributed Molotov or incendiary. Returns a complete entity handle or -1.",
       "paramTypes": [
         {
           "name": "kind",
@@ -1062,6 +1080,16 @@
       "retType": {
         "type": "void"
       }
+    },
+    {
+      "name": "AttackInputFilterCallback",
+      "funcName": "AttackInputFilterCallback",
+      "description": "Returns the IN_ATTACK and/or IN_ATTACK2 bits to suppress; other return bits are ignored. rawButtons is the original live active mask, plus attack bits active in the serialized command, marked as taps in either button-state encoding, or pressed in a subtick step. Release-only edges do not add attack bits.",
+      "paramTypes": [
+        { "name": "pawnHandle", "type": "int32", "ref": false },
+        { "name": "rawButtons", "type": "uint64", "ref": false }
+      ],
+      "retType": { "type": "uint64" }
     },
     {
       "name": "TargetAttackCallback",

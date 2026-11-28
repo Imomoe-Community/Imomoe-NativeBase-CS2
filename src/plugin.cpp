@@ -92,6 +92,7 @@ public:
         try {
             const bool damageClean = funrounds::native::detail::ShutdownDamage();
             const bool attackClean = funrounds::native::detail::ShutdownTargetAttack();
+            const bool inputFilterClean = funrounds::native::detail::ShutdownAttackInputFilter();
             const bool commandClean = funrounds::native::detail::ShutdownNativeWeaponCommand();
             const bool chronoClean = funrounds::native::detail::ShutdownChronoAttack();
             const bool c4Clean = funrounds::native::detail::ShutdownC4Access();
@@ -118,7 +119,7 @@ public:
 #else
             constexpr bool probeClean = true;
 #endif
-            if (!damageClean || !attackClean || !commandClean || !chronoClean || !c4Clean || !bigHeadClean || !suicideClean || !recoilImpulseClean || !reloadSyncClean || !fireRainClean || !standardGrenadesClean || !touchClean || !airMoveClean || !groundReverseClean || !ghostRadarClean ||
+            if (!damageClean || !attackClean || !inputFilterClean || !commandClean || !chronoClean || !c4Clean || !bigHeadClean || !suicideClean || !recoilImpulseClean || !reloadSyncClean || !fireRainClean || !standardGrenadesClean || !touchClean || !airMoveClean || !groundReverseClean || !ghostRadarClean ||
                 !ghostVisibilityClean || !poseMoveClean || !playerPoliciesClean || !teamFlashClean ||
                 !interactionsClean || !thirdPersonClean || !worldItemClean || !probeClean) {
                 return plg::PluginResult{"Native hook cleanup could not be verified"};

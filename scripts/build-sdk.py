@@ -26,6 +26,7 @@ EXPECTED_NATIVE_TESTS = (
     "recoil_impulse_policy_test",
     "team_flash_policy_test",
     "reload_sync_policy_test",
+    "attack_input_filter_test",
     "ghost_visibility_policy_test",
     "ghost_radar_policy_test",
     "bighead_policy_test",

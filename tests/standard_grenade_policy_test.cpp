@@ -39,6 +39,9 @@ int main() {
     require(UsesDetonationHold(Kind::Decoy) && UsesDetonationHold(Kind::Smoke));
     require(UsesDetonationHold(Kind::Molotov) && UsesDetonationHold(Kind::Incendiary));
     require(!UsesDetonationHold(Kind::He) && !UsesDetonationHold(Kind::Flash));
+    require(SupportsRainSelfDamage(Kind::Molotov) && SupportsRainSelfDamage(Kind::Incendiary));
+    require(!SupportsRainSelfDamage(Kind::Smoke) && !SupportsRainSelfDamage(Kind::He) &&
+            !SupportsRainSelfDamage(Kind::Flash) && !SupportsRainSelfDamage(Kind::Decoy));
     require(ProjectileClass(Kind::Smoke) == "smokegrenade_projectile");
     require(ProjectileClass(Kind::Molotov) == "molotov_projectile");
     require(ProjectileClass(Kind::Incendiary) == "molotov_projectile");

@@ -60,7 +60,7 @@ Pass `--resume-source` to reuse a clean checkout at both pins. Work directories 
 
 | Actions artifact | Install ZIP inside |
 | :--- | :--- |
-| `imomoe-native-base-<platform>` | `imomoe-native-base-0.4.0-<platform>.zip` |
+| `imomoe-native-base-<platform>` | `imomoe-native-base-0.5.0-<platform>.zip` |
 | `s2sdk-fork-<platform>` | `s2sdk-fork-3.5.2-86efb99-<platform>.zip` |
 
 > [!NOTE]
@@ -71,7 +71,7 @@ Pass `--resume-source` to reuse a clean checkout at both pins. Work directories 
 ### Installation & Rollback
 
 1. Use the two files for your server's platform:
-   - `imomoe-native-base-0.4.0-<platform>.zip` installs `envs/imomoe_native_base/` only.
+   - `imomoe-native-base-0.5.0-<platform>.zip` installs `envs/imomoe_native_base/` only.
    - `s2sdk-fork-3.5.2-86efb99-<platform>.zip` installs `envs/plugify-plugin-s2sdk/` only. Its `s2sdk-fork.json` identifies the fork and SourceSDK commits.
 
 2. For a first installation, prepare:

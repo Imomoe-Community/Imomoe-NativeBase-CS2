@@ -22,7 +22,7 @@ namespace {
 
 using grenade::Kind;
 constexpr std::int32_t kInvalid = -1;
-using HEFactory = void* (*)(const float*, const float*, const float*, const float*, void*, std::uint16_t);
+using ItemFactory = void* (*)(const float*, const float*, const float*, const float*, void*, std::uint16_t);
 using SmokeFactory = void* (*)(const float*, const float*, const float*, const float*, void*, std::uint16_t, int);
 #if defined(_WIN32)
 using MolotovItem = std::uint32_t;
@@ -31,7 +31,9 @@ using MolotovItem = std::uint16_t;
 #endif
 using MolotovFactory = void* (*)(const float*, const float*, const float*, const float*, void*, MolotovItem);
 
-HEFactory g_he{};
+ItemFactory g_he{};
+ItemFactory g_flash{};
+ItemFactory g_decoy{};
 SmokeFactory g_smoke{};
 MolotovFactory g_molotov{};
 
@@ -41,13 +43,20 @@ bool ResolveFactory(Kind kind) {
         !__s2sdk_RemoveEntity || !EnsureEngine()) return false;
     switch (kind) {
         case Kind::He:
-            if (!g_he) g_he = reinterpret_cast<HEFactory>(ProbeSignature(SignatureKey{"FunRounds::HEProjectileFactory"}));
+            if (!g_he) g_he = reinterpret_cast<ItemFactory>(ProbeSignature(SignatureKey{"FunRounds::HEProjectileFactory"}));
             return g_he != nullptr;
+        case Kind::Flash:
+            if (!g_flash) g_flash = reinterpret_cast<ItemFactory>(ProbeSignature(SignatureKey{"FunRounds::FlashbangProjectileFactory"}));
+            return g_flash != nullptr;
+        case Kind::Decoy:
+            if (!g_decoy) g_decoy = reinterpret_cast<ItemFactory>(ProbeSignature(SignatureKey{"FunRounds::DecoyProjectileFactory"}));
+            return g_decoy != nullptr;
         case Kind::Smoke:
             if (!g_smoke) g_smoke = reinterpret_cast<SmokeFactory>(ProbeSignature(SignatureKey{"FunRounds::SmokeProjectileFactory"}));
             return g_smoke && __s2sdk_GetEntSchema2 && __s2sdk_GetSchemaOffset &&
                 s2sdk::GetSchemaOffset("CBaseEntity", "m_iTeamNum") >= 0;
         case Kind::Molotov:
+        case Kind::Incendiary:
             if (!g_molotov) g_molotov = reinterpret_cast<MolotovFactory>(ProbeSignature(SignatureKey{"FunRounds::MolotovProjectileFactory"}));
             return g_molotov != nullptr;
         default:
@@ -61,7 +70,8 @@ bool Finite(const plg::vec3& value) noexcept {
 
 bool CanCreate(Kind kind, bool forceRainSelfDamage) noexcept {
     try {
-        return ResolveFactory(kind) && (!forceRainSelfDamage || (kind == Kind::Molotov && MolotovRainSelfDamageAvailable()));
+        return ResolveFactory(kind) &&
+            (!forceRainSelfDamage || (grenade::SupportsRainSelfDamage(kind) && MolotovRainSelfDamageAvailable()));
     } catch (...) {
         return false;
     }
@@ -72,14 +82,13 @@ std::int32_t Create(Kind kind, const plg::vec3& position, const plg::vec3& veloc
     try {
         if (!Finite(position) || !Finite(velocity) || !ResolveFactory(kind)) return kInvalid;
         void* thrower{};
-        if (throwerPawn == kInvalid) {
-            if (kind != Kind::Molotov || forceRainSelfDamage) return kInvalid;
-        } else {
+        if (throwerPawn != kInvalid) {
             if (!IsPlayerPawn(throwerPawn)) return kInvalid;
             thrower = EntityFromHandle(throwerPawn);
             if (!thrower || HandleFromEntity(thrower) != throwerPawn) return kInvalid;
         }
-        if (forceRainSelfDamage && (kind != Kind::Molotov || !PrepareMolotovRainSelfDamage())) return kInvalid;
+        if (forceRainSelfDamage &&
+            (!thrower || !grenade::SupportsRainSelfDamage(kind) || !PrepareMolotovRainSelfDamage())) return kInvalid;
 
         const std::array<float, 3> origin{position.x, position.y, position.z};
         const std::array<float, 3> direction{velocity.x, velocity.y, velocity.z};
@@ -93,14 +102,24 @@ std::int32_t Create(Kind kind, const plg::vec3& position, const plg::vec3& veloc
             case Kind::He:
                 projectile = g_he(origin.data(), angles.data(), direction.data(), angular.data(), thrower, 44);
                 break;
+            case Kind::Flash:
+                projectile = g_flash(origin.data(), angles.data(), direction.data(), angular.data(), thrower, 43);
+                break;
+            case Kind::Decoy:
+                projectile = g_decoy(origin.data(), angles.data(), direction.data(), angular.data(), thrower, 47);
+                break;
             case Kind::Smoke: {
-                const auto team = static_cast<int>(s2sdk::GetEntSchema2(thrower, "CBaseEntity", "m_iTeamNum", 0));
+                // The stock position-only spawn passes no thrower and team 0.
+                const auto team = thrower
+                    ? static_cast<int>(s2sdk::GetEntSchema2(thrower, "CBaseEntity", "m_iTeamNum", 0)) : 0;
                 projectile = g_smoke(origin.data(), angles.data(), direction.data(), angular.data(), thrower, 45, team);
                 break;
             }
             case Kind::Molotov:
+            case Kind::Incendiary:
+                // Spawn derives the incendiary flag and model from the item definition.
                 projectile = g_molotov(origin.data(), angles.data(), direction.data(), angular.data(), thrower,
-                    MolotovItem{46});
+                    kind == Kind::Molotov ? MolotovItem{46} : MolotovItem{48});
                 break;
             default:
                 return kInvalid;
@@ -125,6 +144,8 @@ std::int32_t Create(Kind kind, const plg::vec3& position, const plg::vec3& veloc
 
 void ResetGrenadeFactories() noexcept {
     g_he = nullptr;
+    g_flash = nullptr;
+    g_decoy = nullptr;
     g_smoke = nullptr;
     g_molotov = nullptr;
 }

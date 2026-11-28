@@ -72,6 +72,10 @@ constexpr bool UsesDetonationHold(Kind kind) noexcept {
     return kind == Kind::Smoke || kind == Kind::Molotov || kind == Kind::Incendiary || kind == Kind::Decoy;
 }
 
+constexpr bool SupportsRainSelfDamage(Kind kind) noexcept {
+    return kind == Kind::Molotov || kind == Kind::Incendiary; // Same projectile and inferno lineage.
+}
+
 constexpr std::string_view WeaponClass(Kind kind) noexcept {
     switch (kind) {
         case Kind::Smoke: return "weapon_smokegrenade";

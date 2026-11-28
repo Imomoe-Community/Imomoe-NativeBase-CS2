@@ -11,7 +11,7 @@
   "language": "cpp",
   "dependencies": [
     { "name": "s2sdk", "constraints": "=3.5.2" },
-    { "name": "imomoe_native_base", "constraints": "0.4.0" },
+    { "name": "imomoe_native_base", "constraints": "0.4.0 || 0.5.0" },
     { "name": "polyhook", "constraints": ">=2.5.7" }
   ],
   "methods": []

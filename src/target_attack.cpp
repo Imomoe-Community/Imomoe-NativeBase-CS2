@@ -15,11 +15,11 @@
 #include "detour_slot.hpp"
 #include "engine.hpp"
 #include "entity_handle.hpp"
+#include "target_attack_policy.hpp"
 
 namespace funrounds::native::detail {
 namespace {
 
-using BlockAttack = bool (*)(std::int32_t pawn);
 using WeaponCommand = void (*)(std::int32_t playerSlot, std::int32_t pawn);
 using Phase = polyhook::CallbackType;
 using Result = polyhook::ResultType;
@@ -27,7 +27,7 @@ constexpr auto kRunCommand = SignatureKey{"FunRounds::RunPlayerCommand"};
 
 void* entry{};
 polyhook::HookHandle hook{};
-BlockAttack policy{};
+AttackPolicies attackPolicies;
 WeaponCommand weaponCommand{};
 std::thread::id gameThread{};
 SchemaField chain{};
@@ -49,33 +49,18 @@ void* Resolve() {
 
 Result FilterAttack(polyhook::HookHandle, polyhook::ParametersHandle args, std::int32_t,
                     polyhook::ReturnHandle, Phase) noexcept {
-    if (!args || !policy || gameThread != std::this_thread::get_id()) return Result::Ignored;
+    if (!args || !attackPolicies || gameThread != std::this_thread::get_id()) return Result::Ignored;
     try {
         auto* service = static_cast<std::byte*>(polyhook::GetArgument<void*>(args, 0));
         auto* cmd = static_cast<CCSGOUserCmd*>(polyhook::GetArgument<void*>(args, 1));
         if (!service || !cmd) return Result::Ignored;
         auto* pawn = reinterpret_cast<CNetworkVarChainer*>(service + chain.offset)->GetObject();
         const auto handle = HandleFromEntity(pawn);
-        if (handle == -1 || !policy(handle)) return Result::Ignored;
+        if (handle == -1) return Result::Ignored;
         constexpr std::uint64_t attack = IN_ATTACK | IN_ATTACK2;
-        // Keep the live and serialized inputs consistent, including subtick button edges.
-        for (auto& state : cmd->m_ButtonStates.m_pButtonStates) state &= ~attack;
-        if (cmd->has_base()) {
-            auto* base = cmd->mutable_base();
-            if (base->has_buttons_pb()) {
-                auto* buttons = base->mutable_buttons_pb();
-                buttons->set_buttonstate1(buttons->buttonstate1() & ~attack);
-                buttons->set_buttonstate2(buttons->buttonstate2() & ~attack);
-                buttons->set_buttonstate3(buttons->buttonstate3() & ~attack);
-            }
-            for (auto& step : *base->mutable_subtick_moves()) {
-                if ((step.button() & attack) == 0) continue;
-                if (const auto keep = step.button() & ~attack) step.set_button(keep);
-                else step.clear_button();
-            }
-        }
-        cmd->set_attack1_start_history_index(-1);
-        cmd->set_attack2_start_history_index(-1);
+        const auto raw = RawAttackButtons(*cmd, attack);
+        const auto mask = attackPolicies.SuppressionMask(handle, raw, attack);
+        if (mask) StripAttackButtons(*cmd, mask, IN_ATTACK, IN_ATTACK2);
     } catch (...) {
         // A command callback cannot unwind through the engine.
     }
@@ -124,16 +109,18 @@ bool AcquireCommandHook(void* address) {
     });
 }
 
-bool Attach(BlockAttack callback) {
-    if (!callback) return false;
-    if (policy) return policy == callback;
+bool DetachAttackFilter() {
+    DetourSlot slot(entry, hook);
+    return slot.Remove(Phase::Pre, FilterAttack) && slot.Release();
+}
+
+bool AttachAttackFilter() {
     if (!AcquireCommandHook(Resolve())) return false;
     if (!DetourSlot(entry, hook).Add(Phase::Pre, FilterAttack)) {
-        (void)ShutdownTargetAttack();
+        (void)DetachAttackFilter();
         return false;
     }
     gameThread = std::this_thread::get_id();
-    policy = callback;
     return true;
 }
 
@@ -154,9 +141,15 @@ bool AttachWeaponCommand(WeaponCommand callback) {
 
 bool ShutdownTargetAttack() noexcept {
     try {
-        policy = nullptr;
-        DetourSlot slot(entry, hook);
-        return slot.Remove(Phase::Pre, FilterAttack) && slot.Release();
+        return attackPolicies.SetBlock(nullptr, AttachAttackFilter, DetachAttackFilter);
+    } catch (...) {
+        return false;
+    }
+}
+
+bool ShutdownAttackInputFilter() noexcept {
+    try {
+        return attackPolicies.SetFilter(nullptr, AttachAttackFilter, DetachAttackFilter);
     } catch (...) {
         return false;
     }
@@ -200,7 +193,24 @@ extern "C" PLUGIN_API bool HasTargetAttackSupport() noexcept {
 
 extern "C" PLUGIN_API bool SetTargetAttackCallback(bool enabled, funrounds::native::detail::BlockAttack callback) noexcept {
     try {
-        return enabled ? funrounds::native::detail::Attach(callback) : funrounds::native::detail::ShutdownTargetAttack();
+        using namespace funrounds::native::detail;
+        return enabled ? callback && attackPolicies.SetBlock(callback, AttachAttackFilter, DetachAttackFilter)
+                       : ShutdownTargetAttack();
+    } catch (...) {
+        return false;
+    }
+}
+
+extern "C" PLUGIN_API bool HasAttackInputFilterSupport() noexcept {
+    return HasTargetAttackSupport();
+}
+
+extern "C" PLUGIN_API bool SetAttackInputFilterCallback(
+    bool enabled, funrounds::native::detail::AttackInputFilter callback) noexcept {
+    try {
+        using namespace funrounds::native::detail;
+        return enabled ? callback && attackPolicies.SetFilter(callback, AttachAttackFilter, DetachAttackFilter)
+                       : ShutdownAttackInputFilter();
     } catch (...) {
         return false;
     }

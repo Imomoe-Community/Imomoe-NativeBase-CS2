@@ -1,6 +1,7 @@
 /* Copyright (C) 2026 Mai Ooizumi
  * SPDX-License-Identifier: AGPL-3.0-or-later */
 #include "detour_slot.hpp"
+#include "target_attack_policy.hpp"
 
 #include <cstdlib>
 #include <iostream>
@@ -145,4 +146,30 @@ int main() {
     Check(!attempt.Acquire(address, [&] { g_current = handle; return polyhook::HookHandle{}; }) &&
           attempted && g_current == handle, "record partial detour creation");
     Check(attempt.Release() && !g_current && !attempted, "reclaim partial detour creation");
+
+    using funrounds::native::detail::AttackPolicies;
+    AttackPolicies attack;
+    int preAttaches{}, preDetaches{};
+    const auto attachPre = [&] { ++preAttaches; return slot.Acquire(address, Create) && slot.Add(Phase::Pre, Own); };
+    const auto detachPre = [&] { ++preDetaches; return slot.Remove(Phase::Pre, Own) && slot.Release(); };
+    const auto block = +[](std::int32_t) { return true; };
+    const auto filter = +[](std::int32_t, std::uint64_t raw) { return raw; };
+    Check(slot.Acquire(address, Create) && slot.Add(Phase::Post, Own), "weapon Post setup");
+    const auto unhooksBeforeAttack = unhooks;
+    Check(attack.SetBlock(block, attachPre, detachPre) && attack.SetFilter(filter, attachPre, detachPre) &&
+          preAttaches == 1 && callbacks.size() == 2, "both attack owners share one Pre callback");
+    Check(attack.SetBlock(block, attachPre, detachPre) &&
+          !attack.SetBlock(+[](std::int32_t) { return false; }, attachPre, detachPre) &&
+          preAttaches == 1, "enable is idempotent and cannot replace existing owner");
+    Check(attack.SetBlock(nullptr, attachPre, detachPre) && preDetaches == 0 &&
+          polyhook::IsCallbackRegistered(handle, Phase::Pre, Own), "filter keeps Pre registered");
+    Check(attack.SetFilter(nullptr, attachPre, detachPre) && preDetaches == 1 && callbacks.size() == 1 &&
+          polyhook::IsCallbackRegistered(handle, Phase::Post, Own) && unhooks == unhooksBeforeAttack,
+          "last attack owner removes Pre but leaves weapon Post");
+    Check(slot.Remove(Phase::Post, Own) && slot.Release() && unhooks == unhooksBeforeAttack + 1,
+          "final Post owner releases the shared detour");
+    Check(attack.SetFilter(filter, attachPre, detachPre) && attack.SetBlock(block, attachPre, detachPre) &&
+          attack.SetFilter(nullptr, attachPre, detachPre) && preDetaches == 1 &&
+          attack.SetBlock(nullptr, attachPre, detachPre) && preDetaches == 2 && !g_current,
+          "reverse owner order releases the detour once");
 }

@@ -340,7 +340,7 @@ polyhook::ResultType DetonateEntry(polyhook::HookHandle,
         // direct request. For smoke it is set before the asynchronous volume build
         // can emit smokegrenade_detonate or set m_bDidSmokeEffect.
         (void)ClaimDetonation(handle, entity);
-        // Only the exact Molotov implementation has an inferno-producing scope.
+        // LiveProjectileKind classifies both fire grenade variants as Molotov.
         if (*kind == funrounds::native::grenade::Kind::Molotov) {
             BeginRainMolotovDetonation(handle, entity);
         }

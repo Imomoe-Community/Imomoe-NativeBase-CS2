@@ -65,7 +65,7 @@ python3 scripts/build-sdk.py --generator PATH/plugify-gen --work-dir .work/linux
 
 | Actions Artifact | 内含安装压缩包 / <sub><sup>Install ZIP Inside</sup></sub> |
 | :--- | :--- |
-| `imomoe-native-base-<platform>` | `imomoe-native-base-0.4.0-<platform>.zip` |
+| `imomoe-native-base-<platform>` | `imomoe-native-base-0.5.0-<platform>.zip` |
 | `s2sdk-fork-<platform>` | `s2sdk-fork-3.5.2-86efb99-<platform>.zip` |
 
 > [!NOTE]
@@ -76,7 +76,7 @@ python3 scripts/build-sdk.py --generator PATH/plugify-gen --work-dir .work/linux
 ### 安装与回退 / Installation & Rollback
 
 1. 按服务端平台准备两个安装压缩包 / Obtain both ZIPs for your platform:
-   - `imomoe-native-base-0.4.0-<platform>.zip`：仅包含 `envs/imomoe_native_base/`。
+   - `imomoe-native-base-0.5.0-<platform>.zip`：仅包含 `envs/imomoe_native_base/`。
    - `s2sdk-fork-3.5.2-86efb99-<platform>.zip`：仅包含 `envs/plugify-plugin-s2sdk/`（内含 `s2sdk-fork.json` 标识 fork 与 SourceSDK 提交）。
 
 2. 首次安装前，请先准备基础运行时，再仅从每个压缩包中复制 `game/` 目录：<br>

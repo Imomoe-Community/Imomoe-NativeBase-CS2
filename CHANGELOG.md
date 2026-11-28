@@ -8,6 +8,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [0.5.0] - 2026-11-28
+
+- **攻击输入 / Attack input:** 新增命令模拟前的选择性攻击过滤，可独立屏蔽主攻击或副攻击，识别子 Tick 点按，并兼容原有攻击策略。 / Adds a pre-command filter that suppresses primary and secondary attack independently, recognizes subtick taps, and composes with the existing attack policy.
+- **原生投射物 / Native projectiles:** 支持烟雾、燃烧瓶、燃烧弹、高爆、闪光和诱饵的玩家或世界归属；仅玩家归属的燃烧瓶和燃烧弹可启用火雨自伤。 / Supports pawn or world attribution for smoke, Molotov, incendiary, HE, flashbang, and decoy. Rain self-damage is opt-in for pawn-attributed Molotov and incendiary projectiles.
+
 ## [0.4.0] - 2026-11-27
 
 - **ABI 变更 / Breaking ABI:** 用 `CreateGrenadeProjectile` 和按类型分派的 `CanCreateGrenadeProjectile` 替代 0.1.0 的火雨弹体工厂，支持原生 Molotov、HE 和烟雾。火雨自伤隔离仍按精确 inferno 来源显式启用。 / The typed Molotov, HE and smoke factory replaces the 0.1.0 rain factory; the opt-in rain self-damage policy retains its exact inferno lineage.
