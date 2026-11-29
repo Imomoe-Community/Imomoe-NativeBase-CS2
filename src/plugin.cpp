@@ -23,6 +23,7 @@
 #include "movement_trace.hpp"
 #include "pose_move.hpp"
 #include "player_movement_policy.hpp"
+#include "private_volume.hpp"
 #include "recoil_impulse.hpp"
 #include "reload_sync.hpp"
 #include "suicide.hpp"
@@ -111,6 +112,7 @@ public:
             const bool groundReverseClean = funrounds::native::detail::ShutdownGroundReverse();
             const bool ghostRadarClean = funrounds::native::detail::ShutdownGhostRadar();
             const bool ghostVisibilityClean = funrounds::native::detail::ShutdownGhostVisibility();
+            const bool privateVolumesClean = funrounds::native::detail::ShutdownPrivateVolumes();
             const bool interactionsClean = funrounds::native::detail::ShutdownInteractions();
             const bool thirdPersonClean = funrounds::native::detail::ShutdownThirdPersonEye();
             const bool worldItemClean = funrounds::native::detail::ShutdownWorldItem();
@@ -120,7 +122,7 @@ public:
             constexpr bool probeClean = true;
 #endif
             if (!damageClean || !attackClean || !inputFilterClean || !commandClean || !chronoClean || !c4Clean || !bigHeadClean || !suicideClean || !recoilImpulseClean || !reloadSyncClean || !fireRainClean || !standardGrenadesClean || !touchClean || !airMoveClean || !groundReverseClean || !ghostRadarClean ||
-                !ghostVisibilityClean || !poseMoveClean || !playerPoliciesClean || !teamFlashClean ||
+                !ghostVisibilityClean || !privateVolumesClean || !poseMoveClean || !playerPoliciesClean || !teamFlashClean ||
                 !interactionsClean || !thirdPersonClean || !worldItemClean || !probeClean) {
                 return plg::PluginResult{"Native hook cleanup could not be verified"};
             }

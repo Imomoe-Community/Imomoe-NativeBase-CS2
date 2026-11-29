@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [0.5.0] - 2026-11-28
 
+- **私有后处理卷 / Private post-processing volumes:** `SetPrivateVolumeRecipient` 限定接收者，`RetirePrivateVolume` 立即停止发送并请求删除；消费插件可在一次卸载通知内退场。 / Restricts a volume to one recipient and keeps it hidden during deferred deletion, so the consumer can unload without another frame.
 - **攻击输入 / Attack input:** 新增命令模拟前的选择性攻击过滤，可独立屏蔽主攻击或副攻击，识别子 Tick 点按，并兼容原有攻击策略。 / Adds a pre-command filter that suppresses primary and secondary attack independently, recognizes subtick taps, and composes with the existing attack policy.
 - **原生投射物 / Native projectiles:** 支持烟雾、燃烧瓶、燃烧弹、高爆、闪光和诱饵的玩家或世界归属；仅玩家归属的燃烧瓶和燃烧弹可启用火雨自伤。 / Supports pawn or world attribution for smoke, Molotov, incendiary, HE, flashbang, and decoy. Rain self-damage is opt-in for pawn-attributed Molotov and incendiary projectiles.
 

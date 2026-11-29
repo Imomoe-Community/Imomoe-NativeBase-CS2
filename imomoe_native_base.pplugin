@@ -21,6 +21,29 @@
   ],
   "methods": [
     {
+      "name": "SetPrivateVolumeRecipient",
+      "funcName": "SetPrivateVolumeRecipient",
+      "group": "PrivateVolume",
+      "description": "On the game thread, protect one post_processing_volume by full handle. Use slot -1 before spawn to deny every recipient until the entity is invalid or the world ends. Otherwise only the current matching controller and pawn receive it.",
+      "paramTypes": [
+        { "name": "handle", "type": "int32" },
+        { "name": "slot", "type": "int32" },
+        { "name": "controllerHandle", "type": "int32" },
+        { "name": "pawnHandle", "type": "int32" }
+      ],
+      "retType": { "type": "bool" }
+    },
+    {
+      "name": "RetirePrivateVolume",
+      "funcName": "RetirePrivateVolume",
+      "group": "PrivateVolume",
+      "description": "On the game thread, deny every recipient of a previously protected volume and queue removal once. The provider keeps the denial until the full handle is invalid or its world ends. Unknown or already retired handles are ignored.",
+      "paramTypes": [
+        { "name": "handle", "type": "int32" }
+      ],
+      "retType": { "type": "void" }
+    },
+    {
       "name": "ForceRespawnClient",
       "funcName": "ForceRespawnClient",
       "group": "Clients",

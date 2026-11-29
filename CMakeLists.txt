@@ -236,6 +236,7 @@ add_library(imomoe-native-base SHARED
     src/ghost_radar.cpp
     src/ghost_passive_noise.cpp
     src/ghost_radar_state.cpp
+    src/private_volume.cpp
     src/interactions.cpp
     src/random_spawn.cpp
     src/reload_sync.cpp
@@ -319,24 +320,26 @@ if(FUNROUNDS_NATIVE_BUILD_TESTS)
     add_bighead_policy_test()
     add_standard_grenade_policy_test()
     add_detour_slot_test()
-    add_executable(interaction_owner_test
-        "${CMAKE_CURRENT_SOURCE_DIR}/tests/interaction_owner_test.cpp"
-        "${FUNROUNDS_PLUGIFY_INCLUDE_DIR}/polyhook/polyhook.cpp"
-        "${FUNROUNDS_S2SDK_GENERATED_INCLUDE_DIR}/s2sdk/s2sdk.cpp"
-    )
-    target_include_directories(interaction_owner_test PRIVATE
-        "${CMAKE_CURRENT_SOURCE_DIR}/src"
-        "${CMAKE_CURRENT_BINARY_DIR}/exports"
-        "${FUNROUNDS_PLUGIFY_INCLUDE_DIR}"
-    )
-    target_include_directories(interaction_owner_test SYSTEM PRIVATE ${FUNROUNDS_S2SDK_INCLUDE_DIRS})
-    target_link_libraries(interaction_owner_test PRIVATE sourcesdk "${FUNROUNDS_PROTOBUF_TARGET}")
-    target_compile_definitions(interaction_owner_test PRIVATE IMOMOE_NATIVE_BASE_STATIC_DEFINE ${FUNROUNDS_S2SDK_COMPILE_DEFINITIONS})
-    target_compile_features(interaction_owner_test PRIVATE cxx_std_23)
-    if(MSVC)
-        target_compile_options(interaction_owner_test PRIVATE /W4 /WX /Zc:preprocessor)
-    else()
-        target_compile_options(interaction_owner_test PRIVATE -Wall -Wextra -Wshadow -Wconversion -Werror)
-    endif()
-    add_test(NAME interaction_owner_test COMMAND interaction_owner_test)
+    foreach(test IN ITEMS interaction_owner_test private_volume_test)
+        add_executable(${test}
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/${test}.cpp"
+            "${FUNROUNDS_PLUGIFY_INCLUDE_DIR}/polyhook/polyhook.cpp"
+            "${FUNROUNDS_S2SDK_GENERATED_INCLUDE_DIR}/s2sdk/s2sdk.cpp"
+        )
+        target_include_directories(${test} PRIVATE
+            "${CMAKE_CURRENT_SOURCE_DIR}/src"
+            "${CMAKE_CURRENT_BINARY_DIR}/exports"
+            "${FUNROUNDS_PLUGIFY_INCLUDE_DIR}"
+        )
+        target_include_directories(${test} SYSTEM PRIVATE ${FUNROUNDS_S2SDK_INCLUDE_DIRS})
+        target_link_libraries(${test} PRIVATE sourcesdk "${FUNROUNDS_PROTOBUF_TARGET}")
+        target_compile_definitions(${test} PRIVATE IMOMOE_NATIVE_BASE_STATIC_DEFINE ${FUNROUNDS_S2SDK_COMPILE_DEFINITIONS})
+        target_compile_features(${test} PRIVATE cxx_std_23)
+        if(MSVC)
+            target_compile_options(${test} PRIVATE /W4 /WX /Zc:preprocessor)
+        else()
+            target_compile_options(${test} PRIVATE -Wall -Wextra -Wshadow -Wconversion -Werror)
+        endif()
+        add_test(NAME ${test} COMMAND ${test})
+    endforeach()
 endif()
