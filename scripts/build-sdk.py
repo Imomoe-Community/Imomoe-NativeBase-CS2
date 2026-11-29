@@ -11,15 +11,15 @@ import re
 import shutil
 import subprocess
 import sys
-from package import package
+from package import package, validate_native_manifest
 
 
 ROOT = Path(__file__).resolve().parents[1]
 MANIFEST = ROOT / "runtime/s2sdk.json"
 NATIVE_VERSION = json.loads((ROOT / "imomoe_native_base.pplugin").read_bytes())["version"]
-EXPECTED_SDK_TESTS = ("convar_lifecycle_tests", "convar_manager_tests")
-SDK_TESTS = "^(" + "|".join(EXPECTED_SDK_TESTS) + ")$"
-SDK_BUILD_TARGETS = ("plugify-plugin-s2sdk", *EXPECTED_SDK_TESTS)
+SDK_UPSTREAM = "https://github.com/untrustedmodders/plugify-plugin-s2sdk.git"
+SDK_FORK = "https://github.com/Mai-Ooizumi/plugify-plugin-s2sdk.git"
+FORK_TESTS = ("convar_lifecycle_tests", "convar_manager_tests")
 EXPECTED_NATIVE_TESTS = (
     "funrounds_native_boundary_test",
     "airmove_test",
@@ -36,7 +36,6 @@ EXPECTED_NATIVE_TESTS = (
 )
 NATIVE_TESTS = "|".join(EXPECTED_NATIVE_TESTS)
 NATIVE_BUILD_TARGETS = ("imomoe-native-base", *EXPECTED_NATIVE_TESTS)
-POLYHOOK_VERSION = "2.5.7"
 STEAMRT_BASE_IMAGE = (
     "registry.gitlab.steamos.cloud/steamrt/sniper/sdk@"
     "sha256:bb30053d3cd19d35c76ae69b2790dbaa1430448006f8240cb6d7e723f2d1940e"
@@ -61,8 +60,8 @@ def validate_manifest(manifest):
         raise ValueError("SDK manifest must pin a stable version")
     if not re.fullmatch(r"[0-9a-f]{40}", commit) or not re.fullmatch(r"[0-9a-f]{40}", sourcesdk_commit):
         raise ValueError("SDK manifest must pin the source and SourceSDK commits")
-    if repository != "https://github.com/Mai-Ooizumi/plugify-plugin-s2sdk.git":
-        raise ValueError("SDK manifest must use the FunRounds S2SDK fork")
+    if repository not in (SDK_UPSTREAM, SDK_FORK):
+        raise ValueError("SDK manifest must use the official S2SDK repository or the maintained Imomoe fork")
     return {
         "version": version,
         "repository": repository,
@@ -407,16 +406,20 @@ def run_ctest(build, pattern, expected, suite, image=None):
     require_tests_passed(result.stdout, expected, suite)
 
 
-def configure(source, build, image=None):
+def configure(source, build, repository, image=None):
     generator, common = cmake_platform_arguments()
+    tests = FORK_TESTS if repository == SDK_FORK else ()
     options = [
         "-DSOURCESDK_GAME_TARGET=cs2",
-        "-DSOURCESDK_ENABLE_TESTS=ON",
         "-Dprotobuf_WITH_ZLIB=OFF",
     ]
+    if tests:
+        options.append("-DSOURCESDK_ENABLE_TESTS=ON")
     checked_build(["cmake", "-S", source, "-B", build, *generator, *common, *options], image=image)
-    build_targets(build, SDK_BUILD_TARGETS, image)
-    run_ctest(build, SDK_TESTS, EXPECTED_SDK_TESTS, "SDK", image)
+    build_targets(build, ("plugify-plugin-s2sdk", *tests), image)
+    if tests:
+        run_ctest(build, "^(" + "|".join(tests) + ")$", tests, "SDK", image)
+    return tests
 
 
 def generate_sdk_cpp_imports(generator, output):
@@ -446,17 +449,6 @@ def configure_native(source, generated_sdk_include, build, image=None, *, protob
     checked_build(["cmake", "-S", native_source, "-B", build, *generator, *common, *options], image=image)
     build_targets(build, NATIVE_BUILD_TARGETS, image)
     run_ctest(build, NATIVE_TESTS, EXPECTED_NATIVE_TESTS, "native boundary", image)
-
-
-def validate_native_manifest(manifest, package_version, sdk_version):
-    if manifest.get("name") != "imomoe_native_base" or manifest.get("version") != package_version:
-        raise ValueError("Native plugin manifest must be imomoe_native_base at the workspace package version")
-    if manifest.get("entry") != "bin/imomoe-native-base":
-        raise ValueError("Native plugin manifest has an unexpected entry")
-    dependencies = {item.get("name"): item.get("constraints") for item in manifest.get("dependencies", [])}
-    expected = {"s2sdk": sdk_version, "polyhook": f">={POLYHOOK_VERSION}"}
-    if not all(dependencies.get(name) == constraint for name, constraint in expected.items()):
-        raise ValueError(f"Native plugin dependencies must declare the paired runtime minimums: {expected}")
 
 
 def stage_sdk_configs(build, output):
@@ -553,7 +545,7 @@ def main():
 
     image = (STEAMRT_BUILD_IMAGE, build_mounts(workspace, source)) if build_environment else None
     generated_sdk_include = generate_sdk_cpp_imports(generator, generated_sdk)
-    configure(source, build, image=image)
+    sdk_tests = configure(source, build, spec["repository"], image=image)
     cmake_cache = read_cmake_cache(build)
     if target == "linux-x64" and (
         cmake_cache.get("CMAKE_CXX_COMPILER_ID") != "GNU"
@@ -628,7 +620,7 @@ def main():
         "git": capture_version(git_command("--version")),
         "compiler": cmake_cache.get("CMAKE_CXX_COMPILER_ID", cmake_cache.get("CMAKE_CXX_COMPILER", "selected by " + cmake_generator)),
         "compiler_version": cmake_cache.get("CMAKE_CXX_COMPILER_VERSION"),
-        "sdk_tests": list(EXPECTED_SDK_TESTS),
+        "sdk_tests": list(sdk_tests),
         "artifacts": [
             sdk_name,
             "s2sdk.gamedata.jsonc",

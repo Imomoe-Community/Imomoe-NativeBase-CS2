@@ -4,6 +4,7 @@
 
 import argparse
 import json
+import re
 from pathlib import Path
 from zipfile import ZipFile, ZIP_DEFLATED
 
@@ -11,14 +12,28 @@ ROOT = Path(__file__).resolve().parents[1]
 ENVS = "game/csgo/addons/plugify/envs"
 
 
+def validate_native_manifest(manifest, package_version, sdk_version):
+    if (manifest.get("name"), manifest.get("version"), manifest.get("entry")) != (
+        "imomoe_native_base", package_version, "bin/imomoe-native-base",
+    ):
+        raise ValueError("Unexpected NativeBase name, version or entry")
+    dependencies = {item["name"]: item.get("constraints") for item in manifest["dependencies"]}
+    for name in ("s2sdk", "polyhook"):
+        floor = re.fullmatch(r">=([0-9]+\.[0-9]+\.[0-9]+)", dependencies.get(name) or "")
+        if not floor:
+            raise ValueError(f"NativeBase must declare a runtime minimum for {name}")
+        if name == "s2sdk" and tuple(map(int, sdk_version.split("."))) < tuple(map(int, floor[1].split("."))):
+            raise ValueError(f"Paired S2SDK {sdk_version} is below the NativeBase runtime minimum {floor[1]}")
+
+
 def package(output, dist, sdk_license):
     build = json.loads((output / "sdk-build.json").read_bytes())
     lock_path = ROOT / "runtime/s2sdk.json"
     lock = json.loads(lock_path.read_bytes())
-    if (build["sdk_version"], build["commit"], build["sourcesdk_commit"]) != (
-        lock["version"], lock["commit"], lock["sourcesdk_commit"],
+    if (build["repository"], build["sdk_version"], build["commit"], build["sourcesdk_commit"]) != (
+        lock["repository"], lock["version"], lock["commit"], lock["sourcesdk_commit"],
     ):
-        raise ValueError("Staged build does not match the pinned SDK and SourceSDK")
+        raise ValueError("Staged build does not match the pinned SDK source, version and commits")
     platform = build["platform"]
     win = platform == "windows-x64"
     if not win and platform != "linux-x64":
@@ -28,8 +43,10 @@ def package(output, dist, sdk_license):
     native_root = output / "imomoe_native_base"
     native_manifest = native_root / "imomoe_native_base.pplugin"
     native = json.loads(native_manifest.read_bytes())
-    if native != json.loads((ROOT / native_manifest.name).read_bytes()):
+    declared = json.loads((ROOT / native_manifest.name).read_bytes())
+    if native != declared:
         raise ValueError("Staged NativeBase descriptor differs from source")
+    validate_native_manifest(native, declared["version"], lock["version"])
     sdk_manifest = output / "plugify-plugin-s2sdk.pplugin"
     sdk = json.loads(sdk_manifest.read_bytes())
     if (sdk["name"], sdk["version"], sdk["entry"]) != ("s2sdk", lock["version"], "bin/plugify-plugin-s2sdk"):

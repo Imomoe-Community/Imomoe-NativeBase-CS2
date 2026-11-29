@@ -26,8 +26,8 @@
 
 ### 导出能力概览 / Exported Capabilities
 
-在 [imomoe_native_base.pplugin](imomoe_native_base.pplugin) 中共声明 **96 个导出方法**（覆盖 30 个能力域）与 **14 个回调原型**，涵盖以下能力域：<br>
-<sub><sup>Declares **96 exported methods** across 30 groups and **14 callback prototypes** in [imomoe_native_base.pplugin](imomoe_native_base.pplugin):</sup></sub>
+[imomoe_native_base.pplugin](imomoe_native_base.pplugin) 列出完整的导出方法与回调签名。主要能力如下：<br>
+<sub><sup>The manifest lists all exported methods and callback signatures. The main capabilities are:</sup></sub>
 
 | 能力域 / <sub><sup>Groups</sup></sub> | 涵盖接口与用途 / <sub><sup>Capabilities & Scope</sup></sub> |
 | :--- | :--- |
@@ -41,8 +41,8 @@
 
 ### 构建与 CI 产物 / Building & CI Outputs
 
-Windows 需要 Python 3.11+、`plugify-gen 1.2.15` 与 Visual Studio x64 / C++23（含 MASM）；Linux 使用 Docker 与下文固定的 Steam Runtime Sniper SDK（GCC 14.2）。构建脚本基于 [runtime/s2sdk.json](runtime/s2sdk.json) 中固定的 S2SDK `3.5.2@86efb99` 与 SourceSDK `e4e7260` 编译 SDK 与提供者、运行两套 CTest，并分别打包 NativeBase 与 S2SDK fork 安装包。<br>
-<sub><sup>Windows requires Python 3.11+, `plugify-gen 1.2.15`, and Visual Studio x64 / C++23 (with MASM); Linux uses Docker with the pinned Steam Runtime Sniper SDK (GCC 14.2). Driven by [runtime/s2sdk.json](runtime/s2sdk.json) (`S2SDK 3.5.2@86efb99`, `SourceSDK e4e7260`), the builder compiles both components, runs both CTest suites, and produces separate install ZIPs.</sup></sub>
+Windows 使用 Python 3.11+、`plugify-gen 1.2.15` 和 Visual Studio x64 / C++23（含 MASM）；Linux 使用下文固定的 Steam Runtime Sniper SDK（GCC 14.2）。[源码锁](runtime/s2sdk.json) 指定 S2SDK 仓库及 SDK、SourceSDK 的精确提交。两种来源都构建提供者、校验完整 SDK 描述符并运行 NativeBase CTest；选择 Imomoe fork 时，还须通过它的两项 ConVar 回归测试。<br>
+<sub><sup>Use Python 3.11+, `plugify-gen 1.2.15`, and Visual Studio x64/C++23 with MASM on Windows, or the pinned Steam Runtime Sniper SDK (GCC 14.2) on Linux. The [source lock](runtime/s2sdk.json) selects the repository and both commits. Both sources require the full SDK descriptor and NativeBase tests; the maintained fork also requires its two ConVar tests.</sup></sub>
 
 ```powershell
 # Windows (PowerShell)
@@ -60,8 +60,8 @@ python3 scripts/build-sdk.py --generator PATH/plugify-gen --work-dir .work/linux
 
 #### CI 产物 / CI Outputs
 
-[ci.yml](.github/workflows/ci.yml) 在推送 `main`、针对 `main` 的 PR 或手动触发时运行 Windows 与 Linux Release 构建及两套 CTest，并按平台上传两份 Actions Artifact：<br>
-<sub><sup>[ci.yml](.github/workflows/ci.yml) runs Windows and Linux Release builds plus both CTest suites and uploads two Actions artifacts per platform:</sup></sub>
+[ci.yml](.github/workflows/ci.yml) 在推送 `main`、针对 `main` 的 PR 或手动触发时构建并验证 Windows 与 Linux Release，按平台上传两份 Actions Artifact：<br>
+<sub><sup>[ci.yml](.github/workflows/ci.yml) builds and verifies Windows and Linux Release candidates and uploads two Actions artifacts per platform:</sup></sub>
 
 | Actions Artifact | 内含安装压缩包 / <sub><sup>Install ZIP Inside</sup></sub> |
 | :--- | :--- |
@@ -69,7 +69,7 @@ python3 scripts/build-sdk.py --generator PATH/plugify-gen --work-dir .work/linux
 | `s2sdk-fork-<platform>` | `s2sdk-fork-3.5.2-86efb99-<platform>.zip` |
 
 > [!NOTE]
-> S2SDK fork 的所有导出与官方 3.5.2 一致。fork 提交尚未公开；通过 `--resume-source` 指定本地配对源码，远端 CI 需等该提交可从配置的 fork 获取后才能构建。<br><sub><sup>The fork exposes the official S2SDK 3.5.2 ABI. Use `--resume-source` locally until hosted CI can fetch the pinned fork commit.</sup></sub>
+> 当前验收配对使用维护中的 fork：导出与官方 3.5.2 一致，仍含服务器所需的内部修复。仅有相同的 ABI 不足以替换这组运行时。<br><sub><sup>The accepted fork exposes the official 3.5.2 ABI and carries additional server fixes. Keep those behavior checks when evaluating an upstream replacement.</sup></sub>
 
 ---
 
@@ -96,6 +96,7 @@ python3 scripts/build-sdk.py --generator PATH/plugify-gen --work-dir .work/linux
 
 ### 维护边界 / Maintenance Boundary
 
+- 运行所需的最低版本见 [插件清单](imomoe_native_base.pplugin)；复现双端候选用 [SDK 源码锁](runtime/s2sdk.json) 的精确提交和对应游戏构建。验证过的新配对仍满足现有导入与行为时，不改最低版本。消费端需要新增接口或旧版缺少必需修复时才提高下限。<br><sub><sup>The plugin manifest declares runtime floors; the SDK lock records the exact build inputs. Raise a floor when an older provider lacks a required interface or fix, not whenever a newer pair passes acceptance.</sup></sub>
 - `FunRounds` 与 `Imomoe-Admin` 各自只发布自身插件；`NativeBase` 统一拥有 Imomoe 的底层原生能力。<br><sub><sup>`FunRounds` and `Imomoe-Admin` release only their own plugins; `NativeBase` owns Imomoe's shared native capabilities.</sup></sub>
 - S2SDK fork 保持官方导出 ABI，仅保留必要的内部修复。<br><sub><sup>Keep the official S2SDK export ABI and carry only necessary internal fixes in the fork.</sup></sub>
 - 通用 SDK 修复优先向上游提交并在合入正式版后移除本地补丁；若上游拒绝某项 Imomoe 仍需的能力，再依据作用域决定放在 `NativeBase` 还是消费端。<br><sub><sup>Send generic SDK fixes upstream and drop local patches once released; place upstream-declined changes in `NativeBase` or the consumer according to scope.</sup></sub>

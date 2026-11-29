@@ -35,6 +35,8 @@ jobs:
           go install '-ldflags=-s -w -X main.version=v1.2.15' github.com/untrustedmodders/plugify-gen/cmd/plugify-gen@v1.2.15
       - name: Check gamedata
         run: python scripts/validate-native-gamedata.py
+      - name: Test build and packaging contracts
+        run: python -B -m unittest discover -s scripts/tests
       - name: Build NativeBase and verify CTest
         shell: pwsh
         run: |

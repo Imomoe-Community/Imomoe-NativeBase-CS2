@@ -24,7 +24,7 @@
 
 ### Exported Capabilities
 
-[imomoe_native_base.pplugin](imomoe_native_base.pplugin) exports **96 methods** across 30 capability groups and **14 callback prototypes**:
+[imomoe_native_base.pplugin](imomoe_native_base.pplugin) lists every exported method and callback signature. The main capabilities are:
 
 | Groups | Capabilities & Scope |
 | :--- | :--- |
@@ -38,7 +38,7 @@
 
 ### Building & CI Outputs
 
-Use Python 3.11+, `plugify-gen 1.2.15`, and Visual Studio x64/C++23 (with MASM) on Windows. Linux uses Docker and the Steam Runtime Sniper SDK pinned below, with GCC 14.2. The builder uses S2SDK `3.5.2@86efb99` with SourceSDK `e4e7260`, as pinned in [`runtime/s2sdk.json`](runtime/s2sdk.json). It builds the SDK, compiles the provider, runs both CTest suites, and produces separate NativeBase and fork S2SDK ZIPs.
+Use Python 3.11+, `plugify-gen 1.2.15`, and Visual Studio x64/C++23 (with MASM) on Windows. Linux uses Docker and the Steam Runtime Sniper SDK pinned below, with GCC 14.2. The [source lock](runtime/s2sdk.json) selects the repository and the exact SDK and SourceSDK commits. Both sources require the full SDK descriptor and NativeBase tests; the maintained fork also requires its two ConVar regression tests. The builder produces separate NativeBase and S2SDK ZIPs.
 
 ```powershell
 # Windows (PowerShell)
@@ -56,7 +56,7 @@ Pass `--resume-source` to reuse a clean checkout at both pins. Work directories 
 
 #### CI Outputs
 
-[`ci.yml`](.github/workflows/ci.yml) runs the Windows and Linux Release builds and both CTest suites on pushes to `main`, PRs targeting `main`, or a manual run. Each platform uploads two Actions artifacts:
+[`ci.yml`](.github/workflows/ci.yml) builds and verifies Windows and Linux Release candidates on pushes to `main`, PRs targeting `main`, or a manual run. Each platform uploads two Actions artifacts:
 
 | Actions artifact | Install ZIP inside |
 | :--- | :--- |
@@ -64,7 +64,7 @@ Pass `--resume-source` to reuse a clean checkout at both pins. Work directories 
 | `s2sdk-fork-<platform>` | `s2sdk-fork-3.5.2-86efb99-<platform>.zip` |
 
 > [!NOTE]
-> The fork exposes the official S2SDK 3.5.2 ABI. Use `--resume-source` locally until hosted CI can fetch the pinned fork commit.
+> The accepted fork exposes the official 3.5.2 ABI and carries additional server fixes. Keep those behavior checks when evaluating an upstream replacement.
 
 ---
 
@@ -89,6 +89,7 @@ Pass `--resume-source` to reuse a clean checkout at both pins. Work directories 
 
 ### Maintenance Boundary
 
+- The [plugin manifest](imomoe_native_base.pplugin) declares minimum runtime versions. To reproduce an accepted pair, use the exact commits in the [SDK lock](runtime/s2sdk.json) and the matching game build. Raise a floor only when an older provider lacks an interface or fix the consumer needs.
 - FunRounds and Admin release only their own plugins. NativeBase owns Imomoe's native capabilities.
 - Keep the official S2SDK export ABI and carry only necessary internal fixes in the fork.
 - Send generic SDK fixes upstream. When adopting an official release that contains an accepted fix, remove its local patch. If upstream declines a change that Imomoe still needs, decide whether it belongs in NativeBase or in the consumer based on why it is needed.
