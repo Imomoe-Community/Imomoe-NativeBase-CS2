@@ -20,22 +20,6 @@ NATIVE_VERSION = json.loads((ROOT / "imomoe_native_base.pplugin").read_bytes())[
 SDK_UPSTREAM = "https://github.com/untrustedmodders/plugify-plugin-s2sdk.git"
 SDK_FORK = "https://github.com/Mai-Ooizumi/plugify-plugin-s2sdk.git"
 FORK_TESTS = ("convar_lifecycle_tests", "convar_manager_tests")
-EXPECTED_NATIVE_TESTS = (
-    "funrounds_native_boundary_test",
-    "airmove_test",
-    "recoil_impulse_policy_test",
-    "team_flash_policy_test",
-    "reload_sync_policy_test",
-    "attack_input_filter_test",
-    "ghost_visibility_policy_test",
-    "ghost_radar_policy_test",
-    "bighead_policy_test",
-    "detour_slot_test",
-    "interaction_owner_test",
-    "standard_grenade_policy_test",
-)
-NATIVE_TESTS = "|".join(EXPECTED_NATIVE_TESTS)
-NATIVE_BUILD_TARGETS = ("imomoe-native-base", *EXPECTED_NATIVE_TESTS)
 STEAMRT_BASE_IMAGE = (
     "registry.gitlab.steamos.cloud/steamrt/sniper/sdk@"
     "sha256:bb30053d3cd19d35c76ae69b2790dbaa1430448006f8240cb6d7e723f2d1940e"
@@ -394,8 +378,8 @@ def require_tests_passed(output, expected, suite):
         )
 
 
-def run_ctest(build, pattern, expected, suite, image=None):
-    command = ["ctest", "--test-dir", build, "--build-config", "Release", "-R", pattern,
+def run_ctest(build, selection, expected, suite, image=None):
+    command = ["ctest", "--test-dir", build, "--build-config", "Release", *selection,
                "--output-on-failure"]
     try:
         result = checked_build(command, image=image, capture=True)
@@ -418,7 +402,7 @@ def configure(source, build, repository, image=None):
     checked_build(["cmake", "-S", source, "-B", build, *generator, *common, *options], image=image)
     build_targets(build, ("plugify-plugin-s2sdk", *tests), image)
     if tests:
-        run_ctest(build, "^(" + "|".join(tests) + ")$", tests, "SDK", image)
+        run_ctest(build, ("-R", "^(" + "|".join(tests) + ")$"), tests, "SDK", image)
     return tests
 
 
@@ -447,8 +431,15 @@ def configure_native(source, generated_sdk_include, build, image=None, *, protob
     ]
     native_source = ROOT
     checked_build(["cmake", "-S", native_source, "-B", build, *generator, *common, *options], image=image)
-    build_targets(build, NATIVE_BUILD_TARGETS, image)
-    run_ctest(build, NATIVE_TESTS, EXPECTED_NATIVE_TESTS, "native boundary", image)
+    selection = ("-L", "^nativebase$")
+    listing = checked_build(["ctest", "--test-dir", build, "-C", "Release", *selection, "--show-only=json-v1"],
+                            image=image, capture=True)
+    tests = [test["name"] for test in json.loads(listing.stdout)["tests"]]
+    if not tests:
+        raise RuntimeError("NativeBase CMake project registered no boundary tests")
+    build_targets(build, ("imomoe-native-base", *tests), image)
+    run_ctest(build, selection, tests, "native boundary", image)
+    return tests
 
 
 def stage_sdk_configs(build, output):
@@ -556,12 +547,9 @@ def main():
             f"{cmake_cache.get('CMAKE_CXX_COMPILER_ID')} {cmake_cache.get('CMAKE_CXX_COMPILER_VERSION')}"
         )
 
-    if target == "linux-x64":
-        configure_native(source, generated_sdk_include, native_build, image=image,
-                         protobuf_library=build / "external/sourcesdk/thirdparty/protobuf/libprotobuf.a")
-    else:
-        configure_native(source, generated_sdk_include, native_build,
-                         protobuf_library=build / "external/sourcesdk/thirdparty/protobuf/Release/libprotobuf.lib")
+    protobuf_dir = build / "external/sourcesdk/thirdparty/protobuf"
+    library = protobuf_dir / ("libprotobuf.a" if target == "linux-x64" else "Release/libprotobuf.lib")
+    native_tests = configure_native(source, generated_sdk_include, native_build, image=image, protobuf_library=library)
 
     if target == "windows-x64":
         sdk_name = "plugify-plugin-s2sdk.dll"
@@ -601,7 +589,7 @@ def main():
             "entry": native_manifest["entry"],
             "dependencies": {item["name"]: item["constraints"] for item in native_manifest["dependencies"]},
             "lifecycle_probe": False,
-            "boundary_tests": list(EXPECTED_NATIVE_TESTS),
+            "boundary_tests": native_tests,
             "artifacts": [
                 f"imomoe_native_base/bin/{native_binary_name}",
                 "imomoe_native_base/imomoe_native_base.pplugin",
