@@ -1,7 +1,7 @@
 # Entity damage minimal gate
 
 This test-only Plugify consumer checks the optional non-player
-`TakeDamageOld` callback in `imomoe_native_base` 0.6.0. It does not change the
+`TakeDamageOld` callback in `imomoe_native_base`. It does not change the
 product plugin or gameplay. The native provider exposes exact victim, attacker,
 inflictor and ability handles, damage and damage type; the old player callback
 and its contract are unchanged.
@@ -44,47 +44,19 @@ from an unavailable warmup field.
 
 ## Build both platform binaries
 
-Use generated imports paired with the same S2SDK 3.0.2 and native 0.6.0
-manifests as the diagnostic server. Keep these outputs outside the product
-package.
+Build against the same [NativeBase descriptor](../../imomoe_native_base.pplugin)
+and [S2SDK source pin](../../runtime/s2sdk.json) as the isolated server. Use the
+[provider build environment](../../README.en.md): MSVC x64 on Windows, or the
+pinned SteamRT GCC image on Linux. Configure `tests/entity_damage_minimal`
+with these three CMake inputs:
 
-Windows x64 with MSVC:
+- `FUNROUNDS_PLUGIFY_INCLUDE_DIR`: the pinned SDK's `external/plugify/include`.
+- `FUNROUNDS_S2SDK_GENERATED_INCLUDE_DIR`: the generated S2SDK C++ include root.
+- `FUNROUNDS_NATIVE_GENERATED_INCLUDE_DIR`: the generated NativeBase C++ include root.
 
-```powershell
-cmake -S tests/entity_damage_minimal `
-  -B .work/entity-damage-minimal/build-windows-r1 `
-  -G "Visual Studio 18 2026" -A x64 `
-  -DFUNROUNDS_PLUGIFY_INCLUDE_DIR="$PWD/.work/install-layout-basic-modes/sdk-source/external/plugify/include" `
-  -DFUNROUNDS_S2SDK_GENERATED_INCLUDE_DIR="$PWD/.work/install-layout-basic-modes/build-windows-r2/generated-s2sdk/external/plugify/include" `
-  -DFUNROUNDS_NATIVE_GENERATED_INCLUDE_DIR="$PWD/.work/entity-damage-minimal/generated-native/external/plugify/include"
-cmake --build .work/entity-damage-minimal/build-windows-r1 --config Release --target entity_damage_minimal
-```
-
-Linux x64 must use the fixed Steam Runtime Sniper GCC 14 image, not the host
-compiler. From Ubuntu WSL, with the repository mounted at `/workspace`:
-
-```bash
-docker run --rm --network none --user "$(id -u):$(id -g)" --env HOME=/tmp \
-  --volume "$PWD":/workspace --workdir /workspace \
-  funrounds-steamrt-gcc14:sniper-20260928-gcc14.2.0 \
-  cmake -S tests/entity_damage_minimal \
-    -B .work/entity-damage-minimal/build-linux-sniper-r1 -G Ninja \
-    -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER=/usr/bin/g++-14 \
-    -DFUNROUNDS_PLUGIFY_INCLUDE_DIR=/workspace/.work/install-layout-basic-modes/sdk-source/external/plugify/include \
-    -DFUNROUNDS_S2SDK_GENERATED_INCLUDE_DIR=/workspace/.work/install-layout-basic-modes/build-linux/generated-s2sdk/external/plugify/include \
-    -DFUNROUNDS_NATIVE_GENERATED_INCLUDE_DIR=/workspace/.work/entity-damage-minimal/generated-native/external/plugify/include
-docker run --rm --network none --user "$(id -u):$(id -g)" --env HOME=/tmp \
-  --volume "$PWD":/workspace --workdir /workspace \
-  funrounds-steamrt-gcc14:sniper-20260928-gcc14.2.0 \
-  cmake --build .work/entity-damage-minimal/build-linux-sniper-r1 \
-    --target entity_damage_minimal --parallel 4
-```
-
-Expected binaries are `bin/Release/entity-damage-minimal.dll` and
-`bin/libentity-damage-minimal.so`; the copied `driver.pplugin` sits beside each.
-Load the matching binary, manifest and 0.6.0 native provider only on the
-isolated diagnostic server. This gate establishes compile-time/loader behavior;
-human damage and ground-drop observations remain runtime evidence.
+Build the `entity_damage_minimal` Release target. Stage its DLL or SO in the
+test extension's `bin/` directory and the build's `driver.pplugin` at the
+extension root. This diagnostic is not part of the NativeBase package.
 
 ## Exercise on the diagnostic server
 
