@@ -112,6 +112,28 @@ bool DetachFailureAndRollback() {
            unhooked == 1 && maps == 2 && events == std::array{false, false, false};
 }
 
+bool DetachTransmitAfterEntityFailure() {
+    std::mutex mutex;
+    std::map<int, int> recipients{{1, -1}, {2, -1}, {3, -1}};
+    unsigned visited = 0;
+    int unregistered = 0;
+    bool listening = true;
+    bool unregisteredAfterAll = false;
+    const bool clean = DetachHudTransmit(mutex, recipients,
+        [&](int handle) {
+            visited |= 1U << handle;
+            return handle != 2;
+        },
+        [&] {
+            const std::lock_guard lock(mutex);
+            unregisteredAfterAll = visited == 0b1110U;
+            ++unregistered;
+            listening = false;
+            recipients.clear();
+        });
+    return !clean && unregisteredAfterAll && unregistered == 1 && !listening && recipients.empty();
+}
+
 } // namespace
 
 int main() {
@@ -145,4 +167,5 @@ int main() {
     if (!ReentrantUnregister(false) || !ReentrantUnregister(true)) return 8;
     if (!CreateWithReentrantChange()) return 9;
     if (!DetachFailureAndRollback()) return 10;
+    if (!DetachTransmitAfterEntityFailure()) return 11;
 }

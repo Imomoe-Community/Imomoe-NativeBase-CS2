@@ -302,25 +302,23 @@ bool DetachTransmit() {
     // Drain any snapshot before transferring the denial from our filter to the
     // engine's entity-indexed DONTSEND bit. A queued entity can outlive this DLL.
     g_finishSnapshots(g_network);
-    {
-        const std::lock_guard lock(g_transmitMutex);
-        for (const auto& [handle, _] : g_recipients) {
+    return DetachHudTransmit(g_transmitMutex, g_recipients,
+        [](std::int32_t handle) {
             auto* entity = static_cast<std::byte*>(EntityFromHandle(handle));
-            if (!entity) continue;
+            if (!entity) return true;
             auto* component = entity + g_transmitComponentOffset;
             auto& owners = *reinterpret_cast<std::uint8_t*>(component + g_transmitOwnersOffset);
             if (owners == 0) owners = 1; // Prevent UpdateTransmitState from restoring the stock HUD mode.
             constexpr auto modes = FL_EDICT_ALWAYS | FL_EDICT_DONTSEND | FL_EDICT_PVSCHECK;
-            if ((g_setTransmitState(component, FL_EDICT_DONTSEND) & modes) != FL_EDICT_DONTSEND) {
-                return BridgeUnavailable("could not disable transmit for a retiring HUD");
-            }
-        }
-    }
-    s2sdk::OnServerCheckTransmit_Unregister(FilterTransmit);
-    g_transmitListening = false;
-    const std::lock_guard lock(g_transmitMutex);
-    g_recipients.clear();
-    return true;
+            if ((g_setTransmitState(component, FL_EDICT_DONTSEND) & modes) == FL_EDICT_DONTSEND) return true;
+            return BridgeUnavailable(plg::string(std::format("could not disable transmit for retiring HUD handle={}", handle)));
+        },
+        [] {
+            s2sdk::OnServerCheckTransmit_Unregister(FilterTransmit);
+            g_transmitListening = false;
+            const std::lock_guard lock(g_transmitMutex);
+            g_recipients.clear();
+        });
 }
 
 bool EnsureBridge() {

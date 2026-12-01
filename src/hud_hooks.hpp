@@ -5,6 +5,7 @@
 
 #include <array>
 #include <cstddef>
+#include <mutex>
 
 namespace funrounds::native::detail {
 
@@ -50,6 +51,20 @@ bool DetachHudHooks(std::array<bool, Count>& events, Event event, Click click, M
     const bool clickClean = click();
     const bool mapClean = map();
     return eventsClean && clickClean && mapClean;
+}
+
+template<class Recipients, class Disable, class Unregister>
+bool DetachHudTransmit(std::mutex& mutex, const Recipients& recipients, Disable disable, Unregister unregister) {
+    bool clean = true;
+    {
+        const std::lock_guard lock(mutex);
+        for (const auto& [handle, _] : recipients) {
+            if (!disable(handle)) clean = false;
+        }
+    }
+    // The provider's callback must not survive unload, even if an entity failed.
+    unregister();
+    return clean;
 }
 
 } // namespace funrounds::native::detail
