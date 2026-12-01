@@ -25,7 +25,7 @@ if(FUNROUNDS_NATIVE_BOUNDARY_TESTS_ONLY OR FUNROUNDS_NATIVE_BUILD_TESTS)
     foreach(test IN ITEMS funrounds_native_boundary_test airmove_test recoil_impulse_policy_test
                           team_flash_policy_test reload_sync_policy_test attack_input_filter_test
                           ghost_visibility_policy_test ghost_radar_policy_test bighead_policy_test
-                          detour_slot_test standard_grenade_policy_test)
+                          detour_slot_test standard_grenade_policy_test hud_lease_test)
         add_executable(${test} "${CMAKE_CURRENT_SOURCE_DIR}/tests/${test}.cpp")
         target_include_directories(${test} PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
         target_compile_features(${test} PRIVATE cxx_std_23)
@@ -73,12 +73,10 @@ if(NOT TARGET sourcesdk)
         set(SOURCESDK_COMPILE_PROTOBUF ON CACHE BOOL "Build protobuf for the standalone native plugin" FORCE)
         set(protobuf_WITH_ZLIB OFF CACHE BOOL "Match the SDK protobuf build without zlib" FORCE)
     endif()
-    # CCSBot's public SourceSDK declaration includes CSGOUserCmd, whose generated
-    # header imports usercmd.pb.h. Generate both headers when the paired
-    # protobuf library is reused rather than rebuilt.
-    # When SourceSDK is compiling its full proto set, it will generate these
-    # imported headers itself. Otherwise, include its normal minimal set plus
-    # the two CCSBot header dependencies.
+    # When SourceSDK is not compiling its full proto set, add the command and
+    # CustomHud types (and their imports) to the default or caller's selection.
+    set(native_protos usercmd cs_usercmd cstrike15_usermessages cstrike15_gcmessages
+        steammessages engine_gcmessages gcsdk_gcmessages)
     if(NOT (SOURCESDK_COMPILE_PROTOBUF AND DEFINED SOURCESDK_USE_MINIMAL_PROTOS AND
             NOT SOURCESDK_USE_MINIMAL_PROTOS AND NOT SOURCESDK_PROTOS))
         if(NOT SOURCESDK_PROTOS)
@@ -91,17 +89,12 @@ if(NOT TARGET sourcesdk)
                 usermessages
                 source2_steam_stats
                 valveextensions
-                usercmd
-                cs_usercmd
+                ${native_protos}
                 CACHE STRING "SourceSDK protos required by the native plugin" FORCE
             )
         else()
-            if(NOT "usercmd" IN_LIST SOURCESDK_PROTOS)
-                list(APPEND SOURCESDK_PROTOS usercmd)
-            endif()
-            if(NOT "cs_usercmd" IN_LIST SOURCESDK_PROTOS)
-                list(APPEND SOURCESDK_PROTOS cs_usercmd)
-            endif()
+            list(APPEND SOURCESDK_PROTOS ${native_protos})
+            list(REMOVE_DUPLICATES SOURCESDK_PROTOS)
             set(SOURCESDK_PROTOS "${SOURCESDK_PROTOS}" CACHE STRING "SourceSDK protos required by the native plugin" FORCE)
         endif()
     endif()
@@ -127,18 +120,19 @@ set(FUNROUNDS_S2SDK_INCLUDE_DIRS
     "${FUNROUNDS_S2SDK_GENERATED_INCLUDE_DIR}"
 )
 
-# RunCommand filters fields of the original engine user command.
-set(usercmd_proto_sources)
+# RunCommand filters original engine commands; CustomHud reads the stock click message.
+set(native_proto_sources)
 if(NOT TARGET sourcesdk::protos)
     get_target_property(sourcesdk_binary_dir sourcesdk BINARY_DIR)
-    foreach(proto IN ITEMS network_connection networkbasetypes valveextensions usercmd cs_usercmd)
-        list(APPEND usercmd_proto_sources "${sourcesdk_binary_dir}/protos/${proto}.pb.cc")
+    foreach(proto IN ITEMS network_connection networkbasetypes valveextensions usercmd cs_usercmd
+                           cstrike15_usermessages cstrike15_gcmessages steammessages engine_gcmessages gcsdk_gcmessages)
+        list(APPEND native_proto_sources "${sourcesdk_binary_dir}/protos/${proto}.pb.cc")
     endforeach()
-    set_source_files_properties(${usercmd_proto_sources} PROPERTIES COMPILE_OPTIONS "$<IF:$<CXX_COMPILER_ID:MSVC>,/W0,-w>")
+    set_source_files_properties(${native_proto_sources} PROPERTIES COMPILE_OPTIONS "$<IF:$<CXX_COMPILER_ID:MSVC>,/W0,-w>")
 endif()
 
 add_library(imomoe-native-base SHARED
-    ${usercmd_proto_sources}
+    ${native_proto_sources}
     src/plugin.cpp
     src/c4_access.cpp
     src/chrono_attack.cpp
@@ -171,6 +165,7 @@ add_library(imomoe-native-base SHARED
     src/ghost_passive_noise.cpp
     src/ghost_radar_state.cpp
     src/private_volume.cpp
+    src/custom_hud.cpp
     src/interactions.cpp
     src/random_spawn.cpp
     src/reload_sync.cpp

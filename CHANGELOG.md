@@ -8,6 +8,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [0.6.0] - 2026-12-01
+
+- **私有自定义 HUD / Private custom HUD:** 新增薄引擎桥接，按连接隔离布局、写入逐玩家覆盖、管理本插件的输入捕获租约，并派发受租约约束的点击。 / Adds a thin bridge for connection-private layouts, per-player overrides, input capture leases and lease-scoped click delivery.
+
 ## [0.5.1] - 2026-11-30
 
 - **私有后处理卷 / Private post-processing volumes:** `SetPrivateVolumeRecipient` 限定接收者，`RetirePrivateVolume` 立即停止发送并请求删除；消费插件可在一次卸载通知内退场。 / Restricts a volume to one recipient and keeps it hidden during deferred deletion, so the consumer can unload without another frame.

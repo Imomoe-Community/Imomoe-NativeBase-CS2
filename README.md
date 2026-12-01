@@ -39,6 +39,12 @@
 
 ---
 
+### 私有 Panorama HUD / Private Panorama HUD
+
+消费插件在游戏线程调用 `HudRegisterOwner`，再用返回的 owner 和已挂载的 `.vxml` 资源名调用 `HudOpen`（不带 `_c`；返回 0 表示打开失败）。布局最初不发送给客户端。先用 `HudSetText` 写入初始文案，再用 `HudSetClass` 设置显示样式；首次写 class 或开启捕获时，仅向目标连接发送该布局。
+
+只在界面需要鼠标时开启 `HudSetCapture`。关闭捕获会保留布局；另一自有布局开始捕获时，原租约的布局被关闭，被动布局可继续显示。点击回调里的 `buttonId` 来自客户端，消费插件必须用当前界面的可用按钮和权限校验后再执行操作。关闭回调收到的是已经失效的 HUD ID。消费插件卸载时调用 `HudUnregisterOwner`，待它返回再释放回调所用的状态。
+
 ### 构建与 CI 产物 / Building & CI Outputs
 
 Windows 使用 Python 3.11+、`plugify-gen 1.2.15` 和 Visual Studio x64 / C++23（含 MASM）；Linux 使用下文固定的 Steam Runtime Sniper SDK（GCC 14.2）。[源码锁](runtime/s2sdk.json) 指定 S2SDK 仓库及 SDK、SourceSDK 的精确提交。两种来源都构建提供者、校验完整 SDK 描述符并运行 NativeBase CTest；选择 Imomoe fork 时，还须通过它的两项 ConVar 回归测试。<br>

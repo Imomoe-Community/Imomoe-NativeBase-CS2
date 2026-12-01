@@ -11,6 +11,7 @@
 #include "chrono_attack.hpp"
 #include "target_attack.hpp"
 #include "collision.hpp"
+#include "custom_hud.hpp"
 #include "damage.hpp"
 #include "engine.hpp"
 #include "fire_rain.hpp"
@@ -42,6 +43,7 @@ namespace {
 class NativeBasePlugin final : public plg::Plugin {
 public:
     plg::PluginResult OnPluginStart() override {
+        funrounds::native::detail::StartCustomHud();
 #if defined(FUNROUNDS_NATIVE_LIFECYCLE_PROBE)
         try {
             const auto fail = [](const char* message) {
@@ -91,6 +93,7 @@ public:
 
     plg::PluginResult OnPluginEnd() override {
         try {
+            const bool hudClean = funrounds::native::detail::ShutdownCustomHud();
             const bool damageClean = funrounds::native::detail::ShutdownDamage();
             const bool attackClean = funrounds::native::detail::ShutdownTargetAttack();
             const bool inputFilterClean = funrounds::native::detail::ShutdownAttackInputFilter();
@@ -121,7 +124,7 @@ public:
 #else
             constexpr bool probeClean = true;
 #endif
-            if (!damageClean || !attackClean || !inputFilterClean || !commandClean || !chronoClean || !c4Clean || !bigHeadClean || !suicideClean || !recoilImpulseClean || !reloadSyncClean || !fireRainClean || !standardGrenadesClean || !touchClean || !airMoveClean || !groundReverseClean || !ghostRadarClean ||
+            if (!hudClean || !damageClean || !attackClean || !inputFilterClean || !commandClean || !chronoClean || !c4Clean || !bigHeadClean || !suicideClean || !recoilImpulseClean || !reloadSyncClean || !fireRainClean || !standardGrenadesClean || !touchClean || !airMoveClean || !groundReverseClean || !ghostRadarClean ||
                 !ghostVisibilityClean || !privateVolumesClean || !poseMoveClean || !playerPoliciesClean || !teamFlashClean ||
                 !interactionsClean || !thirdPersonClean || !worldItemClean || !probeClean) {
                 return plg::PluginResult{"Native hook cleanup could not be verified"};

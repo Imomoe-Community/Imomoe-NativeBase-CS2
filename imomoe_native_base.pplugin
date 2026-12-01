@@ -1,6 +1,6 @@
 {
   "$schema": "https://raw.githubusercontent.com/untrustedmodders/plugify/refs/tags/v3.1.0/schemas/plugin.schema.json",
-  "version": "0.5.1",
+  "version": "0.6.0",
   "name": "imomoe_native_base",
   "description": "Shared Source 2 engine bridges for Imomoe plugins",
   "author": "Mai Ooizumi",
@@ -20,6 +20,155 @@
     }
   ],
   "methods": [
+    {
+      "name": "HudRegisterOwner",
+      "funcName": "HudRegisterOwner",
+      "group": "CustomHud",
+      "description": "Registers game-thread HUD callbacks. Returns an opaque owner ID or zero if the bridge is unavailable. Either callback may be null.",
+      "paramTypes": [
+        {
+          "name": "onClick",
+          "type": "function",
+          "prototype": "HudClickCallback",
+          "ref": false
+        },
+        {
+          "name": "onClosed",
+          "type": "function",
+          "prototype": "HudClosedCallback",
+          "ref": false
+        }
+      ],
+      "retType": {
+        "type": "uint64"
+      }
+    },
+    {
+      "name": "HudUnregisterOwner",
+      "funcName": "HudUnregisterOwner",
+      "group": "CustomHud",
+      "description": "Closes the owner's layouts before unregistering its callbacks. Call from the consumer's unload handler; no new callbacks are dispatched after this returns.",
+      "paramTypes": [
+        {
+          "name": "owner",
+          "type": "uint64"
+        }
+      ],
+      "retType": {
+        "type": "void"
+      }
+    },
+    {
+      "name": "HudOpen",
+      "funcName": "HudOpen",
+      "group": "CustomHud",
+      "description": "Creates a hidden, uncaptured layout for the current connection and map, returning an opaque HUD ID or zero. Pass an addon resource name ending in .vxml (without _c). The first class write or capture enable publishes it.",
+      "paramTypes": [
+        {
+          "name": "owner",
+          "type": "uint64"
+        },
+        {
+          "name": "slot",
+          "type": "int32"
+        },
+        {
+          "name": "layoutResource",
+          "type": "string"
+        }
+      ],
+      "retType": {
+        "type": "uint64"
+      }
+    },
+    {
+      "name": "HudClose",
+      "funcName": "HudClose",
+      "group": "CustomHud",
+      "description": "Idempotently revokes clicks and capture, then hides and retires the layout.",
+      "paramTypes": [
+        {
+          "name": "hud",
+          "type": "uint64"
+        }
+      ],
+      "retType": {
+        "type": "void"
+      }
+    },
+    {
+      "name": "HudSetClass",
+      "funcName": "HudSetClass",
+      "group": "CustomHud",
+      "description": "Applies a native class override to one player and publishes the layout to them. Returns true if the setter was issued.",
+      "paramTypes": [
+        {
+          "name": "hud",
+          "type": "uint64"
+        },
+        {
+          "name": "panelId",
+          "type": "string"
+        },
+        {
+          "name": "className",
+          "type": "string"
+        },
+        {
+          "name": "enabled",
+          "type": "bool"
+        }
+      ],
+      "retType": {
+        "type": "bool"
+      }
+    },
+    {
+      "name": "HudSetText",
+      "funcName": "HudSetText",
+      "group": "CustomHud",
+      "description": "Applies a native dialog variable string override for one player. Returns true if the setter was issued.",
+      "paramTypes": [
+        {
+          "name": "hud",
+          "type": "uint64"
+        },
+        {
+          "name": "panelId",
+          "type": "string"
+        },
+        {
+          "name": "variable",
+          "type": "string"
+        },
+        {
+          "name": "value",
+          "type": "string"
+        }
+      ],
+      "retType": {
+        "type": "bool"
+      }
+    },
+    {
+      "name": "HudSetCapture",
+      "funcName": "HudSetCapture",
+      "group": "CustomHud",
+      "description": "Enables or releases one connection's capture. Enabling closes any other NativeBase HUD holding its lease. Disabling leaves this layout visible. Map and third-party layouts are untouched.",
+      "paramTypes": [
+        {
+          "name": "hud",
+          "type": "uint64"
+        },
+        {
+          "name": "enabled",
+          "type": "bool"
+        }
+      ],
+      "retType": {
+        "type": "bool"
+      }
+    },
     {
       "name": "SetPrivateVolumeRecipient",
       "funcName": "SetPrivateVolumeRecipient",
@@ -1087,6 +1236,56 @@
     }
   ],
   "prototypes": [
+    {
+      "name": "HudClickCallback",
+      "funcName": "HudClickCallback",
+      "description": "Game-thread click from the current recipient of a captured HUD. The button ID is a client claim; validate it against the active view before running an action.",
+      "paramTypes": [
+        {
+          "name": "hud",
+          "type": "uint64",
+          "ref": false
+        },
+        {
+          "name": "slot",
+          "type": "int32",
+          "ref": false
+        },
+        {
+          "name": "buttonId",
+          "type": "string",
+          "ref": false
+        }
+      ],
+      "retType": {
+        "type": "void"
+      }
+    },
+    {
+      "name": "HudClosedCallback",
+      "funcName": "HudClosedCallback",
+      "description": "Game-thread close notification after the HUD ID is retired. Reasons: 0 Explicit, 1 Replaced, 2 Death, 3 TeamChange, 4 PawnChange, 5 Disconnect, 6 MapEnd, 7 OwnerUnload, 8 ProviderUnload, 9 EntityRemoved.",
+      "paramTypes": [
+        {
+          "name": "hud",
+          "type": "uint64",
+          "ref": false
+        },
+        {
+          "name": "slot",
+          "type": "int32",
+          "ref": false
+        },
+        {
+          "name": "reason",
+          "type": "int32",
+          "ref": false
+        }
+      ],
+      "retType": {
+        "type": "void"
+      }
+    },
     {
       "name": "NativeWeaponCommandCallback",
       "funcName": "NativeWeaponCommandCallback",
