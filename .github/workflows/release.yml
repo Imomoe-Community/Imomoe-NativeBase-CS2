@@ -23,12 +23,16 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       tag: ${{ steps.meta.outputs.tag }}
+      source_sha: ${{ steps.meta.outputs.source_sha }}
+      tag_exists: ${{ steps.meta.outputs.tag_exists }}
       base_version: ${{ steps.meta.outputs.base_version }}
       prerelease: ${{ steps.meta.outputs.prerelease }}
     steps:
       - uses: actions/checkout@v7.0.1
+        with:
+          fetch-depth: 0
       - id: meta
-        name: Validate release tag and manifest version
+        name: Resolve release source and validate versions
         env:
           RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
         run: |
@@ -36,6 +40,7 @@ jobs:
           import json
           import os
           import re
+          import subprocess
           from pathlib import Path
 
           tag = os.environ["RELEASE_TAG"].strip()
@@ -47,6 +52,21 @@ jobs:
 
           base_version = match.group(1)
           prerelease = "true" if match.group(2) else "false"
+          ref = f"refs/tags/{tag}"
+          trigger_sha = subprocess.check_output(
+              ["git", "rev-parse", "--verify", f"{os.environ['GITHUB_SHA']}^{{commit}}"], text=True
+          ).strip()
+          presence = subprocess.run(["git", "show-ref", "--exists", ref], check=False).returncode
+          if presence not in (0, 2):
+              raise SystemExit(f"Could not resolve release tag {tag}")
+          tag_exists = presence == 0
+          source_sha = subprocess.check_output(
+              ["git", "rev-parse", "--verify", f"{ref}^{{commit}}"], text=True
+          ).strip() if tag_exists else trigger_sha
+          if os.environ["GITHUB_EVENT_NAME"] == "push" and (not tag_exists or source_sha != trigger_sha):
+              raise SystemExit(f"Release tag {tag} no longer points to the triggering commit")
+
+          subprocess.run(["git", "checkout", "--detach", source_sha], check=True)
           manifest = json.loads(Path("imomoe_native_base.pplugin").read_text(encoding="utf-8"))
           manifest_version = manifest.get("version")
           if manifest_version != base_version:
@@ -57,9 +77,11 @@ jobs:
 
           with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8", newline="\n") as out:
               out.write(f"tag={tag}\n")
+              out.write(f"source_sha={source_sha}\n")
+              out.write(f"tag_exists={'true' if tag_exists else 'false'}\n")
               out.write(f"base_version={base_version}\n")
               out.write(f"prerelease={prerelease}\n")
-          print(f"Prepared tag={tag} base_version={base_version} prerelease={prerelease}")
+          print(f"Prepared tag={tag} source={source_sha} base_version={base_version} prerelease={prerelease}")
           PY
 
   build:
@@ -77,6 +99,8 @@ jobs:
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v7.0.1
+        with:
+          ref: ${{ needs.prepare.outputs.source_sha }}
       - uses: actions/setup-go@v7.0.0
         with:
           go-version: 1.27.4
@@ -115,6 +139,8 @@ jobs:
       contents: write
     steps:
       - uses: actions/checkout@v7.0.1
+        with:
+          ref: ${{ needs.prepare.outputs.source_sha }}
       - uses: actions/download-artifact@v8.0.2
         with:
           path: release-assets
@@ -138,7 +164,7 @@ jobs:
           TAG: ${{ needs.prepare.outputs.tag }}
           BASE_VERSION: ${{ needs.prepare.outputs.base_version }}
           IS_PRERELEASE: ${{ needs.prepare.outputs.prerelease }}
-          SHORT_SHA: ${{ github.sha }}
+          SOURCE_SHA: ${{ needs.prepare.outputs.source_sha }}
         run: |
           python3 - <<'PY'
           import os
@@ -148,7 +174,7 @@ jobs:
           tag = os.environ["TAG"]
           base_version = os.environ["BASE_VERSION"]
           is_pre = os.environ["IS_PRERELEASE"] == "true"
-          short_sha = os.environ["SHORT_SHA"][:7]
+          short_sha = os.environ["SOURCE_SHA"][:7]
 
           section_lines = None
           changelog = Path("CHANGELOG.md")
@@ -190,6 +216,8 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ needs.prepare.outputs.tag }}
+          SOURCE_SHA: ${{ needs.prepare.outputs.source_sha }}
+          TAG_EXISTS: ${{ needs.prepare.outputs.tag_exists }}
           IS_PRERELEASE: ${{ needs.prepare.outputs.prerelease }}
           HAS_NOTES: ${{ steps.notes.outputs.has_notes }}
         run: |
@@ -207,6 +235,22 @@ jobs:
           )
           pages = json.loads(raw) if raw.strip() else []
           releases = [item for page in pages for item in page] if pages and isinstance(pages[0], list) else pages
+          ref = f"refs/tags/{tag}"
+          peeled = f"{ref}^{{}}"
+          remote = subprocess.run(
+              ["git", "-c", "credential.helper=!gh auth git-credential", "ls-remote",
+               "--exit-code", "origin", ref, peeled],
+              capture_output=True, text=True,
+          )
+          if remote.returncode not in (0, 2):
+              raise SystemExit(f"Could not recheck release tag {tag}: {remote.stderr.strip()}")
+          refs = {name: sha for sha, name in (row.split() for row in remote.stdout.splitlines())}
+          current_sha = refs.get(peeled, refs.get(ref))
+          if current_sha is not None and current_sha != os.environ["SOURCE_SHA"]:
+              raise SystemExit(f"Release tag {tag} no longer matches the built commit")
+          if current_sha is None and os.environ["TAG_EXISTS"] == "true":
+              raise SystemExit(f"Release tag {tag} was deleted after the build started")
+
           for rel in releases:
               if rel.get("tag_name") == tag:
                   if not rel.get("draft"):
@@ -220,7 +264,10 @@ jobs:
                   print(f"Deleted existing draft release id={rel['id']} for {tag}")
           PY
 
-          args=("$TAG" release-assets/* --draft --target "$GITHUB_SHA" --title "$TAG")
+          args=("$TAG" release-assets/* --draft --target "$SOURCE_SHA" --title "$TAG")
+          if [[ "$TAG_EXISTS" == "true" ]]; then
+            args+=(--verify-tag)
+          fi
           if [[ "$IS_PRERELEASE" == "true" ]]; then
             args+=(--prerelease)
           fi
