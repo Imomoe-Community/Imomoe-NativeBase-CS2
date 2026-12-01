@@ -264,9 +264,11 @@ jobs:
                   print(f"Deleted existing draft release id={rel['id']} for {tag}")
           PY
 
-          args=("$TAG" release-assets/* --draft --target "$SOURCE_SHA" --title "$TAG")
+          args=("$TAG" release-assets/* --draft --title "$TAG")
           if [[ "$TAG_EXISTS" == "true" ]]; then
             args+=(--verify-tag)
+          else
+            args+=(--target "$SOURCE_SHA")
           fi
           if [[ "$IS_PRERELEASE" == "true" ]]; then
             args+=(--prerelease)
