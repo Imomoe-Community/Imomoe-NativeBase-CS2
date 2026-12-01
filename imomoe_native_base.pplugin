@@ -62,7 +62,7 @@
       "name": "HudOpen",
       "funcName": "HudOpen",
       "group": "CustomHud",
-      "description": "Creates a hidden, uncaptured layout for the current connection and map, returning an opaque HUD ID or zero. Pass an addon resource name ending in .vxml (without _c). The first class write or capture enable publishes it.",
+      "description": "Creates a hidden, uncaptured layout for the current connection and map, returning an opaque HUD ID or zero. Pass the mounted compiled addon resource name ending in .vxml_c. The first class write or capture enable publishes it.",
       "paramTypes": [
         {
           "name": "owner",
@@ -168,6 +168,17 @@
       "retType": {
         "type": "bool"
       }
+    },
+    {
+      "name": "RefreshCustomHudMenu",
+      "funcName": "RefreshCustomHudMenu",
+      "group": "CustomHud",
+      "description": "On the game thread, redraw the current custom_hud display after changing SDK items in place. Preserves the SDK session's page, navigation history, and timeout. Returns false if the slot does not have this displayed menu or the redraw failed.",
+      "paramTypes": [
+        { "name": "slot", "type": "int32" },
+        { "name": "menuId", "type": "uint32" }
+      ],
+      "retType": { "type": "bool" }
     },
     {
       "name": "SetPrivateVolumeRecipient",

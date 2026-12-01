@@ -117,6 +117,10 @@ void FilterTransmit(const plg::vector<void*>& recipients) {
                 s2sdk::ClearTransmitInfoAlways(info, entity);
                 s2sdk::ClearTransmitInfoOutOfPVS(info, entity);
                 s2sdk::SetTransmitInfoNonPlayer(info, entity);
+            } else {
+                // An owned HUD is independent of its world position and PVS.
+                s2sdk::SetTransmitInfoEntity(info, entity);
+                s2sdk::ClearTransmitInfoNonPlayer(info, entity);
             }
         }
     }
@@ -206,6 +210,7 @@ void EntityDeleted(std::int32_t entity) {
 }
 
 void ReapExpired(bool, bool, bool) {
+    ReapLostCustomHudMenus();
     // Besides the game events, check the complete pawn handle for engine-side swaps.
     std::optional<HudCloseReason> reason;
     while (const auto id = g_layouts.First([&](const auto& hud) { return (reason = Expired(hud)).has_value(); })) {
@@ -416,10 +421,12 @@ void StartCustomHud() {
     g_mapClosing = false;
     ++g_map;
     g_sessions.clear();
+    StartCustomHudMenu();
 }
 
 bool ShutdownCustomHud() {
     g_stopping = true;
+    ShutdownCustomHudMenu();
     CloseAll(HudCloseReason::ProviderUnload);
     g_owners.Clear();
     const bool transmitClean = DetachTransmit();
@@ -452,7 +459,7 @@ extern "C" PLUGIN_API void HudUnregisterOwner(std::uint64_t owner) {
 }
 
 extern "C" PLUGIN_API std::uint64_t HudOpen(std::uint64_t owner, std::int32_t slot, const plg::string& resource) {
-    if (!OnGameThread() || resource.empty() || !IsString(resource)) return 0;
+    if (!OnGameThread() || !resource.ends_with(".vxml_c") || !IsString(resource)) return 0;
     const auto ownerId = HudOwnerId{owner};
     const auto connection = Connection(slot);
     if (!connection) return 0;
@@ -474,7 +481,7 @@ extern "C" PLUGIN_API std::uint64_t HudOpen(std::uint64_t owner, std::int32_t sl
         const std::lock_guard lock(g_transmitMutex);
         g_recipients.emplace(entity, -1);
     }
-    s2sdk::DispatchSpawn2(entity, {"layout", "observable"}, {resource, false});
+    s2sdk::DispatchSpawn2(entity, {"layout"}, {resource});
     return g_layouts.Find(id) ? static_cast<std::uint64_t>(id) : 0;
 }
 
@@ -503,13 +510,18 @@ extern "C" PLUGIN_API bool HudSetText(std::uint64_t id, const plg::string& panel
     return true;
 }
 
-extern "C" PLUGIN_API bool HudSetCapture(std::uint64_t id, bool enabled) {
+namespace {
+
+bool SetCaptureForHud(std::uint64_t id, bool enabled, bool replace) {
     auto* hud = UsableHud(HudId{id});
     if (!hud) return false;
     if (hud->captured == enabled) return true;
     std::optional<HudLayout> previous;
     if (enabled) {
-        if (const auto captured = g_layouts.CaptureFor(hud->connection)) previous = Retire(*captured);
+        if (const auto captured = g_layouts.CaptureFor(hud->connection)) {
+            if (!replace) return false;
+            previous = Retire(*captured);
+        }
     }
 
     hud->captured = enabled;
@@ -517,4 +529,18 @@ extern "C" PLUGIN_API bool HudSetCapture(std::uint64_t id, bool enabled) {
     if (enabled) Publish(hud->entity, hud->connection.slot);
     if (previous) NotifyClosed(*previous, HudCloseReason::Replaced);
     return true;
+}
+
+} // namespace
+
+extern "C" PLUGIN_API bool HudSetCapture(std::uint64_t id, bool enabled) {
+    return SetCaptureForHud(id, enabled, true);
+}
+
+bool funrounds::native::detail::TryCaptureMenuHud(std::uint64_t id) {
+    return SetCaptureForHud(id, true, false);
+}
+
+extern "C" PLUGIN_API bool RefreshCustomHudMenu(std::int32_t slot, std::uint32_t menuId) {
+    return OnGameThread() && RefreshMenuHud(slot, menuId);
 }

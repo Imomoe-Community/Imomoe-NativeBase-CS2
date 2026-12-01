@@ -41,9 +41,15 @@
 
 ### 私有 Panorama HUD / Private Panorama HUD
 
-消费插件在游戏线程调用 `HudRegisterOwner`，再用返回的 owner 和已挂载的 `.vxml` 资源名调用 `HudOpen`（不带 `_c`；返回 0 表示打开失败）。布局最初不发送给客户端。先用 `HudSetText` 写入初始文案，再用 `HudSetClass` 设置显示样式；首次写 class 或开启捕获时，仅向目标连接发送该布局。
+消费插件在游戏线程调用 `HudRegisterOwner`，再用返回的 owner 和已挂载的编译资源名调用 `HudOpen`（例如 `panorama/layout/custom_game/my_addon/menu.vxml_c`；返回 0 表示打开失败）。布局最初不发送给客户端。先用 `HudSetText` 写入初始文案，再用 `HudSetClass` 设置显示样式；首次写 class 或开启捕获时，仅向目标连接发送该布局。
 
 只在界面需要鼠标时开启 `HudSetCapture`。关闭捕获会保留布局；另一自有布局开始捕获时，原租约的布局被关闭，被动布局可继续显示。在同一 HUD 上关闭再开启捕获不会更换线上点击代际；如果下一轮确认必须拒绝旧点击，请关闭旧 HUD，再打开一个新 HUD。点击回调里的 `buttonId` 来自客户端，消费插件必须用当前界面的可用按钮和权限校验后再执行操作。关闭回调收到的是已经失效的 HUD ID。消费插件卸载时在游戏线程调用 `HudUnregisterOwner`，待它返回再释放回调所用的状态。
+
+#### S2SDK 鼠标菜单
+
+在服务端和获准使用鼠标菜单的客户端挂载通用模板的 `panorama/layout/custom_game/imomoe_ui/menu.vxml_c` 与 `panorama/styles/custom_game/imomoe_ui/menu.vcss_c`。服务端只能核对自己的资源；消费插件须先确认客户端已挂载，再选择 S2SDK 的 `custom_hud` 类型。否则使用数字菜单。
+
+用 S2SDK 管理标题、选项、分页和会话回调，鼠标布局每页最多八行。每次重绘都换一份布局，点击只投递到当前页原来的绝对选项索引。原位更新选项后可在游戏线程调用 `RefreshCustomHudMenu(slot, menuId)`，保留当前页、翻页历史和超时。无法显示时不抢占现有捕获，清理本菜单并以 `Interrupted` 结束 SDK 会话；调用 `DisplayMenu` 后检查 `GetClientMenu`，并在显示失败时让消费插件打开数字菜单。消费插件卸载前用 `DestroyMenu` 销毁自己的菜单句柄。
 
 ### 构建与 CI 产物 / Building & CI Outputs
 

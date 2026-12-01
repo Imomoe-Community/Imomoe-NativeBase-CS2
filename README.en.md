@@ -38,9 +38,15 @@
 
 ### Private Panorama HUD
 
-On the game thread, call `HudRegisterOwner`, then pass its owner ID and a mounted `.vxml` resource name (without `_c`) to `HudOpen`. Zero means opening failed. The layout starts hidden from every recipient. Write initial dialog variables with `HudSetText`, then use `HudSetClass` to reveal the authored view. The first class write or capture enable publishes the layout to its intended connection only.
+On the game thread, call `HudRegisterOwner`, then pass its owner ID and a mounted compiled resource name, such as `panorama/layout/custom_game/my_addon/menu.vxml_c`, to `HudOpen`. Zero means opening failed. The layout starts hidden from every recipient. Write initial dialog variables with `HudSetText`, then use `HudSetClass` to reveal the authored view. The first class write or capture enable publishes the layout to its intended connection only.
 
 Enable `HudSetCapture` when the layout needs the mouse. Disabling capture leaves the layout in place. If another NativeBase layout takes capture, the previous holder closes; passive layouts can remain open. Re-enabling capture on the same HUD does not start a new wire click generation. If a new confirmation must reject clicks from the previous one, close the old HUD and open a new one. Check the client-supplied `buttonId` against the active view and the player's permissions before acting. The close callback receives a retired HUD ID. On consumer unload, call `HudUnregisterOwner` on the game thread and wait for it to return before freeing callback state.
+
+#### S2SDK mouse menus
+
+Mount the template's `panorama/layout/custom_game/imomoe_ui/menu.vxml_c` and `panorama/styles/custom_game/imomoe_ui/menu.vcss_c` on the server and on clients using mouse menus. The server can only verify its own mount. Choose the S2SDK `custom_hud` type once the client's mount is confirmed; otherwise use the digit menu.
+
+Use S2SDK to manage the title, items, pagination and session callbacks, with at most eight rows per page. Each redraw creates a new layout, and a click addresses only its displayed page's absolute item index. After updating items in place, call `RefreshCustomHudMenu(slot, menuId)` on the game thread to redraw without resetting the page, navigation history, or timeout. On display failure the backend keeps any existing capture in place, retires its own layout and ends the S2SDK session with `Interrupted`. Check `GetClientMenu` after `DisplayMenu` and open the consumer's digit menu if the display failed. Call `DestroyMenu` for consumer-owned handles before unloading.
 
 ### Building & CI Outputs
 

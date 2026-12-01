@@ -11,6 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [0.6.0] - 2026-12-01
 
 - **私有自定义 HUD / Private custom HUD:** 新增薄引擎桥接，按连接隔离布局、写入逐玩家覆盖、管理本插件的输入捕获租约，并派发受租约约束的点击。 / Adds a thin bridge for connection-private layouts, per-player overrides, input capture leases and lease-scoped click delivery.
+- **鼠标菜单 / Mouse menus:** 注册 S2SDK `custom_hud` 后端。动态布局使用 `.vxml_c`，按页更新点击代际。 / Registers the S2SDK `custom_hud` backend with compiled `.vxml_c` layouts and page-scoped clicks.
 
 ## [0.5.1] - 2026-11-30
 

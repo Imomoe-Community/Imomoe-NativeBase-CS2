@@ -1,0 +1,141 @@
+// Copyright (C) 2026 Mai Ooizumi
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+#pragma once
+
+#include <algorithm>
+#include <array>
+#include <cctype>
+#include <cstdint>
+#include <map>
+#include <optional>
+#include <string_view>
+
+namespace funrounds::native::detail {
+
+constexpr int kMenuHudRows = 8;
+constexpr char kMenuHudType[] = "custom_hud";
+
+template<class ActiveMenu, class MenuType, class DefaultType>
+bool MenuHudOwnsSession(int slot, std::uint32_t menu, ActiveMenu activeMenu,
+                        MenuType menuType, DefaultType defaultType) {
+    if (activeMenu(slot) != menu) return false;
+    auto type = menuType(menu);
+    if (type.empty()) type = defaultType();
+    // S2SDK's menu-type registry is case-insensitive.
+    return std::ranges::equal(std::string_view(type.data(), type.size()), std::string_view(kMenuHudType),
+        [](char actual, char expected) { return std::tolower(static_cast<unsigned char>(actual)) == expected; });
+}
+
+enum class MenuHudAction { Item, Previous, Next, Exit, Back };
+
+struct MenuHudSelection {
+    MenuHudAction action;
+    int item{};
+    bool operator==(const MenuHudSelection&) const = default;
+};
+
+struct MenuHudPage {
+    int offset;
+    int rows;
+    bool previous;
+    bool next;
+    bool exit;
+    bool back;
+    std::array<bool, kMenuHudRows> selectable{};
+
+    static std::optional<MenuHudPage> Make(int count, int offset, int pagination,
+                                            bool previous, bool next, bool exit, bool back) {
+        const int size = pagination > 0 ? pagination : count;
+        if (size > kMenuHudRows || offset < 0 || offset > count) return std::nullopt;
+        return MenuHudPage{offset, std::min(size, count - offset), previous, next, exit, back};
+    }
+
+    std::optional<MenuHudSelection> Resolve(std::string_view button) const {
+        if (button == "Previous" && previous) return MenuHudSelection{MenuHudAction::Previous};
+        if (button == "Next" && next) return MenuHudSelection{MenuHudAction::Next};
+        if (button == "Close" && back) return MenuHudSelection{MenuHudAction::Back};
+        if (button == "Close" && exit) return MenuHudSelection{MenuHudAction::Exit};
+        if (button.size() == 5 && button.starts_with("Item")) {
+            const int row = button.back() - '1';
+            if (row >= 0 && row < rows && selectable[static_cast<std::size_t>(row)]) {
+                return MenuHudSelection{MenuHudAction::Item, offset + row};
+            }
+        }
+        return std::nullopt;
+    }
+};
+
+class MenuHudDisplays {
+public:
+    struct Display {
+        std::uint32_t menu;
+        std::uint64_t hud;
+        MenuHudPage page;
+    };
+
+    const Display* Current(int slot) const {
+        const auto it = displays_.find(slot);
+        return it == displays_.end() ? nullptr : &it->second;
+    }
+
+    const Display* Match(int slot, std::uint64_t hud, std::uint32_t menu) const {
+        const auto* display = Current(slot);
+        return display && display->hud == hud && display->menu == menu ? display : nullptr;
+    }
+
+    // Callers retire the old generation before allocating new HUD. An engine
+    // listener may open a newer display while allocation dispatches callbacks.
+    template<class Open, class Render, class Close, class Fallback>
+    void OpenPage(int slot, std::uint32_t menu, MenuHudPage page,
+                  Open open, Render render, Close close, Fallback fallback) {
+        std::uint64_t hud{};
+        try {
+            hud = open();
+            if (hud && !Current(slot) && render(hud, page) &&
+                displays_.emplace(slot, Display{menu, hud, page}).second) {
+                return;
+            }
+        } catch (...) {
+            // Engine setup and allocation failures follow the same retirement path.
+        }
+        if (hud) close(hud);
+        if (!Current(slot)) fallback();
+    }
+
+    std::uint64_t Take(int slot, std::uint32_t menu) {
+        const auto* display = Current(slot);
+        if (!display || display->menu != menu) return 0;
+        const auto hud = display->hud;
+        displays_.erase(slot);
+        return hud;
+    }
+
+    template<class OwnsSession, class Close>
+    void ReapLost(OwnsSession ownsSession, Close close) {
+        for (auto it = displays_.begin(); it != displays_.end();) {
+            if (ownsSession(it->first, it->second.menu)) {
+                ++it;
+                continue;
+            }
+            const auto hud = it->second.hud;
+            it = displays_.erase(it);
+            close(hud);
+        }
+    }
+
+    template<class Cancel, class Close>
+    void Shutdown(Cancel cancel, Close close) {
+        while (!displays_.empty()) {
+            const auto [slot, display] = *displays_.begin();
+            displays_.erase(displays_.begin());
+            close(display.hud);
+            cancel(slot, display.menu);
+        }
+    }
+
+private:
+    std::map<int, Display> displays_;
+};
+
+} // namespace funrounds::native::detail
