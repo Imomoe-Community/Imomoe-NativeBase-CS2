@@ -2,8 +2,117 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 #include "hud_leases.hpp"
+#include "hud_hooks.hpp"
 
 using namespace funrounds::native::detail;
+
+namespace {
+
+bool ReentrantUnregister(bool explicitClose) {
+    HudLeases leases;
+    HudOwners<void (*)(), void (*)()> owners;
+    constexpr auto owner = HudOwnerId{1};
+    constexpr HudConnection connection{0, 1, 1, 1};
+    owners.Register(owner, nullptr, +[] {});
+    for (std::uint32_t i = 1; i <= 3; ++i) {
+        leases.Add({HudId{i}, owner, connection, 2, 2, static_cast<int>(i), i});
+    }
+    int callbacks = 0;
+    int retired = 0;
+    bool nestedReturned = false;
+    bool valid = true;
+    const auto close = [&](this const auto& self, HudId id) -> void {
+        if (!leases.Take(id)) {
+            valid = false;
+            return;
+        }
+        ++retired;
+        owners.NotifyClosed(owner, [&](auto) {
+            if (++callbacks != 1 || nestedReturned) {
+                valid = false;
+                return;
+            }
+            owners.Unregister(owner, leases, self);
+            nestedReturned = true;
+        });
+    };
+    if (explicitClose) close(HudId{1});
+    else owners.Unregister(owner, leases, close);
+    return valid && retired == 3 && callbacks == 1 && nestedReturned &&
+           !owners.CanOpen(owner) && !leases.First([](const auto&) { return true; });
+}
+
+bool CreateWithReentrantChange() {
+    HudLeases leases;
+    HudOwners<void (*)(), void (*)()> owners;
+    constexpr auto owner = HudOwnerId{1};
+    constexpr auto other = HudOwnerId{2};
+    constexpr HudConnection initial{0, 1, 1, 17};
+    auto connection = initial;
+    owners.Register(owner, nullptr, nullptr);
+    owners.Register(other, nullptr, nullptr);
+    std::uint32_t removed = 0;
+    const auto discard = [&](int entity) { removed |= 1U << entity; };
+    const auto read = [&] { return connection; };
+    if (owners.CreateBoundEntity(owner, initial, [&] {
+            owners.Unregister(owner, leases, [](auto) {});
+            return std::optional{1};
+        }, read, discard)) return false;
+    if (owners.CreateBoundEntity(other, initial, [&] {
+            ++connection.session; // Same slot and even the same controller handle.
+            return std::optional{2};
+        }, read, discard)) return false;
+    if (owners.CreateBoundEntity(other, initial, [&] {
+            connection = initial;
+            ++connection.map;
+            return std::optional{3};
+        }, read, discard)) return false;
+    return removed == 0b1110U &&
+           owners.CreateBoundEntity(other, connection, [] { return std::optional{4}; }, read, discard) == 4;
+}
+
+bool DetachFailureAndRollback() {
+    bool present = false;
+    int removed = 0;
+    int unhooked = 0;
+    bool shared = false;
+    const auto find = [&] { return present ? 1 : 0; };
+    const auto remove = [&](int) { ++removed; return true; };
+    const auto hasCallbacks = [&](int) { return shared; };
+    const auto unhook = [&] { ++unhooked; present = false; return false; };
+
+    HudVirtualAttachment missing;
+    missing.Track(true);
+    if (!missing.Detach(find, remove, hasCallbacks, unhook) || removed || unhooked) return false;
+
+    HudVirtualAttachment borrowed;
+    borrowed.Track();
+    present = true;
+    if (!borrowed.Detach(find, remove, hasCallbacks, unhook) || removed != 1 || unhooked) return false;
+
+    HudVirtualAttachment nowShared;
+    nowShared.Track(true);
+    shared = true;
+    if (!nowShared.Detach(find, remove, hasCallbacks, unhook) || removed != 2 || unhooked) return false;
+    shared = false;
+
+    HudVirtualAttachment owned;
+    owned.Track(true);
+    std::array events{true, true, true};
+    std::uint32_t visited = 0;
+    const auto event = [&](std::size_t i) { visited |= 1U << i; return i != 1; };
+    const auto click = [&] { return owned.Detach(find, remove, hasCallbacks, unhook); };
+    int maps = 0;
+    const auto map = [&] { ++maps; return true; };
+    if (DetachHudHooks(events, event, click, map) || visited != 7 || removed != 3 ||
+        unhooked != 1 || maps != 1 || present || events != std::array{false, true, false}) return false;
+    visited = 0;
+    const auto retryEvent = [&](std::size_t i) { visited |= 1U << i; return true; };
+    return !DetachHudHooks(events, retryEvent, click, map) && visited == 2 &&
+           unhooked == 1 && maps == 2 && events == std::array{false, false, false};
+}
+
+} // namespace
 
 int main() {
     HudLeases leases;
@@ -33,4 +142,7 @@ int main() {
     if (leases.Add({next, HudOwnerId{42}, reconnected, 102, 2, 14, 120})) return 6;
     if (!leases.Add({next, HudOwnerId{42}, reconnected, 102, 2, 15, 122, true}) ||
         leases.ClickFor(reconnected, 122) != next || leases.ClickFor(first, 122) != std::nullopt) return 7;
+    if (!ReentrantUnregister(false) || !ReentrantUnregister(true)) return 8;
+    if (!CreateWithReentrantChange()) return 9;
+    if (!DetachFailureAndRollback()) return 10;
 }

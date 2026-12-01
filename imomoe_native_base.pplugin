@@ -47,7 +47,7 @@
       "name": "HudUnregisterOwner",
       "funcName": "HudUnregisterOwner",
       "group": "CustomHud",
-      "description": "Closes the owner's layouts before unregistering its callbacks. Call from the consumer's unload handler; no new callbacks are dispatched after this returns.",
+      "description": "Call on the game thread to close the owner's layouts and unregister its callbacks. On consumer unload, wait for this call to return before releasing callback state; no new callbacks are dispatched after return.",
       "paramTypes": [
         {
           "name": "owner",
@@ -154,7 +154,7 @@
       "name": "HudSetCapture",
       "funcName": "HudSetCapture",
       "group": "CustomHud",
-      "description": "Enables or releases one connection's capture. Enabling closes any other NativeBase HUD holding its lease. Disabling leaves this layout visible. Map and third-party layouts are untouched.",
+      "description": "Enables or releases one connection's capture. Enabling closes any other NativeBase HUD holding its lease. Disabling leaves this layout visible. Re-enabling the same HUD does not start a new wire click generation; close it and open a new HUD for a confirmation that must reject older clicks. Map and third-party layouts are untouched.",
       "paramTypes": [
         {
           "name": "hud",

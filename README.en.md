@@ -40,7 +40,7 @@
 
 On the game thread, call `HudRegisterOwner`, then pass its owner ID and a mounted `.vxml` resource name (without `_c`) to `HudOpen`. Zero means opening failed. The layout starts hidden from every recipient. Write initial dialog variables with `HudSetText`, then use `HudSetClass` to reveal the authored view. The first class write or capture enable publishes the layout to its intended connection only.
 
-Enable `HudSetCapture` when the layout needs the mouse. Disabling capture leaves the layout in place. If another NativeBase layout takes capture, the previous holder closes; passive layouts can remain open. Check the client-supplied `buttonId` against the active view and the player's permissions before acting. The close callback receives a retired HUD ID. On consumer unload, call `HudUnregisterOwner` before freeing the state used by its callbacks.
+Enable `HudSetCapture` when the layout needs the mouse. Disabling capture leaves the layout in place. If another NativeBase layout takes capture, the previous holder closes; passive layouts can remain open. Re-enabling capture on the same HUD does not start a new wire click generation. If a new confirmation must reject clicks from the previous one, close the old HUD and open a new one. Check the client-supplied `buttonId` against the active view and the player's permissions before acting. The close callback receives a retired HUD ID. On consumer unload, call `HudUnregisterOwner` on the game thread and wait for it to return before freeing callback state.
 
 ### Building & CI Outputs
 

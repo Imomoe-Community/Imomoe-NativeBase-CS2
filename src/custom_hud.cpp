@@ -11,6 +11,7 @@
 #include <thread>
 
 #include <cstrike15_usermessages.pb.h>
+#include <edict.h>
 #include <eiface.h>
 #include <entityhandle.h>
 #include <iserver.h>
@@ -22,6 +23,7 @@
 #include <plugin_export.h>
 
 #include "engine.hpp"
+#include "hud_hooks.hpp"
 #include "hud_leases.hpp"
 
 namespace funrounds::native::detail {
@@ -35,19 +37,13 @@ using SetClass = void (*)(void*, CPlayerSlot, const CUtlString&, const CUtlStrin
 using SetText = void (*)(void*, CPlayerSlot, const CUtlString&, const CUtlString&, const CUtlString&);
 using SetCapture = void (*)(void*, CPlayerSlot, bool);
 
-struct Owner {
-    Click click;
-    Closed closed;
-    bool closing{};
-};
-
 constexpr auto kLayoutClass = "CCSCustomHudLayout";
 constexpr auto kLayoutField = "m_strLayout";
 constexpr std::uint32_t kInvalidWire = 0x00ffffff;
 constexpr std::array kEvents{"player_death", "player_team", "bot_takeover"};
 
 HudLeases g_layouts;
-std::map<HudOwnerId, Owner> g_owners;
+HudOwners<Click, Closed> g_owners;
 std::map<int, std::uint64_t> g_sessions;
 std::uint64_t g_generation{};
 std::uint64_t g_map{1};
@@ -62,16 +58,19 @@ void* g_network{};
 void (*g_finishSnapshots)(void*){};
 void* g_clients{};
 int g_clientMessageSlot{-1};
-polyhook::HookHandle g_clickHook{};
-polyhook::HookHandle g_mapHook{};
-bool g_ownsClickHook{};
+HudVirtualAttachment g_clickHook;
+HudVirtualAttachment g_mapHook;
 bool g_listening{};
-std::size_t g_eventCount{};
+bool g_transmitListening{};
+std::array<bool, kEvents.size()> g_hookedEvents{};
 
 SetClass g_setClass{};
 SetText g_setText{};
 SetCapture g_setCapture{};
 int g_layoutOffset{-1};
+int g_transmitComponentOffset{-1};
+int g_transmitOwnersOffset{-1};
+std::uint32_t (*g_setTransmitState)(void*, std::uint32_t){};
 
 bool OnGameThread() {
     return g_gameThread == std::this_thread::get_id();
@@ -129,8 +128,8 @@ void RetireEntity(const HudLayout& hud) {
     if (entity && hud.captured) g_setCapture(entity, CPlayerSlot(slot), false);
     Publish(hud.entity, -1);
     if (!entity) return;
-    // Clear the resource before enqueuing deletion: manager reload can remove the
-    // transmit filter while the engine still holds the retiring entity.
+    // Reset the layout before enqueueing deletion; the recipient stays denied
+    // until deletion or the engine-level transmit state takes over at unload.
     auto* layout = reinterpret_cast<CUtlSymbolLarge*>(static_cast<std::byte*>(entity) + g_layoutOffset);
     *layout = CUtlSymbolLarge{};
     s2sdk::ChangeEntityState2(entity, g_layoutOffset, -1); // Entity field, not an embedded chainer.
@@ -138,10 +137,10 @@ void RetireEntity(const HudLayout& hud) {
 }
 
 void NotifyClosed(const HudLayout& hud, HudCloseReason reason) {
-    const auto owner = g_owners.find(hud.owner);
-    if (owner == g_owners.end() || !owner->second.closed) return;
     try {
-        owner->second.closed(static_cast<std::uint64_t>(hud.id), hud.connection.slot, static_cast<int>(reason));
+        g_owners.NotifyClosed(hud.owner, [&](Closed closed) {
+            closed(static_cast<std::uint64_t>(hud.id), hud.connection.slot, static_cast<int>(reason));
+        });
     } catch (...) {
         plg::Log(std::format("HUD close callback threw for slot {}", hud.connection.slot),
                  plg::Severity::Warning, plg::source_location::current());
@@ -241,11 +240,10 @@ ResultType OnUserMessage(polyhook::HookHandle, polyhook::ParametersHandle params
     const auto id = g_layouts.ClickFor(*connection, message.custom_hud_layout());
     auto* hud = id ? g_layouts.Find(*id) : nullptr;
     if (!hud || Expired(*hud)) return ResultType::Ignored;
-    const auto owner = g_owners.find(hud->owner);
-    if (owner != g_owners.end() && owner->second.click) {
+    if (const auto click = g_owners.ClickFor(hud->owner)) {
         try {
             const auto& buttonId = message.button_id();
-            owner->second.click(static_cast<std::uint64_t>(*id), slot, plg::string(buttonId.data(), buttonId.size()));
+            click(static_cast<std::uint64_t>(*id), slot, plg::string(buttonId.data(), buttonId.size()));
         } catch (...) {
             plg::Log(std::format("HUD click callback threw for slot {}", slot),
                      plg::Severity::Warning, plg::source_location::current());
@@ -260,88 +258,137 @@ bool DetachCallback(polyhook::HookHandle hook, CallbackType mode, polyhook::Call
     return !polyhook::IsCallbackRegistered(hook, mode, callback);
 }
 
-bool DetachHooks() {
-    bool clickClean = DetachCallback(g_clickHook, CallbackType::Post, OnUserMessage);
-    if (clickClean && g_ownsClickHook) {
-        // Do not detach a target now shared by another observer.
-        clickClean = polyhook::AreCallbacksRegistered(g_clickHook) ||
-                     polyhook::UnhookVirtualTable(g_clients, g_clientMessageSlot) ||
-                     !polyhook::FindVirtual(g_clients, g_clientMessageSlot);
-    }
-    if (clickClean) {
-        g_clickHook = nullptr;
-        g_ownsClickHook = false;
-    }
-    const bool mapClean = DetachCallback(g_mapHook, CallbackType::Pre, BeforeMapEnd);
-    if (mapClean) g_mapHook = nullptr;
-    return clickClean && mapClean;
-}
-
 bool BridgeUnavailable(const plg::string& reason) {
     s2sdk::PrintToServer(plg::string("[Imomoe NativeBase] Custom HUD unavailable: ") + reason);
     return false;
+}
+
+polyhook::HookHandle FindMapHook() {
+    auto mapEnd = &INetworkServerService::DisconnectGameNow;
+    return polyhook::FindVirtual2(g_network, reinterpret_cast<void*&>(mapEnd));
+}
+
+bool DetachHooks() {
+    return DetachHudHooks(g_hookedEvents,
+        [](std::size_t i) {
+            const auto result = s2sdk::UnhookEvent(kEvents[i], PlayerEvent, s2sdk::HookMode::Post);
+            return result == s2sdk::EventHookError::Okay || result == s2sdk::EventHookError::NotActive;
+        },
+        [] {
+            return g_clickHook.Detach(
+                [] { return polyhook::FindVirtual(g_clients, g_clientMessageSlot); },
+                [](auto hook) { return DetachCallback(hook, CallbackType::Post, OnUserMessage); },
+                [](auto hook) { return polyhook::AreCallbacksRegistered(hook); },
+                [] {
+                    if (polyhook::UnhookVirtualTable(g_clients, g_clientMessageSlot)) return true;
+                    return BridgeUnavailable(plg::string("ClientSvcUserMessage detach failed: ") + polyhook::GetError());
+                });
+        },
+        [] {
+            return g_mapHook.Detach(FindMapHook,
+                [](auto hook) { return DetachCallback(hook, CallbackType::Pre, BeforeMapEnd); },
+                [](auto) { return false; }, [] { return false; });
+        });
+}
+
+bool RollBackHooks(const plg::string& reason) {
+    BridgeUnavailable(reason);
+    if (!DetachHooks()) BridgeUnavailable("hook rollback could not be verified");
+    return false;
+}
+
+bool DetachTransmit() {
+    if (!g_transmitListening) return true;
+    // Drain any snapshot before transferring the denial from our filter to the
+    // engine's entity-indexed DONTSEND bit. A queued entity can outlive this DLL.
+    g_finishSnapshots(g_network);
+    {
+        const std::lock_guard lock(g_transmitMutex);
+        for (const auto& [handle, _] : g_recipients) {
+            auto* entity = static_cast<std::byte*>(EntityFromHandle(handle));
+            if (!entity) continue;
+            auto* component = entity + g_transmitComponentOffset;
+            auto& owners = *reinterpret_cast<std::uint8_t*>(component + g_transmitOwnersOffset);
+            if (owners == 0) owners = 1; // Prevent UpdateTransmitState from restoring the stock HUD mode.
+            constexpr auto modes = FL_EDICT_ALWAYS | FL_EDICT_DONTSEND | FL_EDICT_PVSCHECK;
+            if ((g_setTransmitState(component, FL_EDICT_DONTSEND) & modes) != FL_EDICT_DONTSEND) {
+                return BridgeUnavailable("could not disable transmit for a retiring HUD");
+            }
+        }
+    }
+    s2sdk::OnServerCheckTransmit_Unregister(FilterTransmit);
+    g_transmitListening = false;
+    const std::lock_guard lock(g_transmitMutex);
+    g_recipients.clear();
+    return true;
 }
 
 bool EnsureBridge() {
     if (g_listening) return true;
     if (!EnsureEngine() || !__s2sdk_QueryInterface || !__s2sdk_OnServerCheckTransmit_Register ||
         !__s2sdk_OnServerCheckTransmit_Unregister || !__polyhook_HookVirtualTable || !__polyhook_FindVirtual ||
-        !__polyhook_FindVirtual2 || !__polyhook_UnhookVirtualTable) {
+        !__polyhook_FindVirtual2 || !__polyhook_UnhookVirtualTable || !__polyhook_GetOriginalAddr) {
         return BridgeUnavailable("engine interfaces or PolyHook imports are not ready");
     }
+    if (g_transmitListening || !DetachHooks()) return BridgeUnavailable("older hook registration has not detached");
 
     g_setClass = reinterpret_cast<SetClass>(ProbeSignature(SignatureKey{"CCSCustomHudLayout::SetHasClassForPlayer"}));
     g_setText = reinterpret_cast<SetText>(ProbeSignature(SignatureKey{"CCSCustomHudLayout::SetDialogVariableStringForPlayer"}));
     g_setCapture = reinterpret_cast<SetCapture>(ProbeSignature(SignatureKey{"CCSCustomHudLayout::SetInputCaptureEnabled"}));
     g_finishSnapshots = reinterpret_cast<decltype(g_finishSnapshots)>(
         ProbeSignature(SignatureKey{"CNetworkServerService::FinishSnapshotPreparation"}));
+    g_setTransmitState = reinterpret_cast<decltype(g_setTransmitState)>(
+        ProbeSignature(SignatureKey{"CNetworkTransmitComponent::SetTransmitState"}));
     g_layoutOffset = ProbeOffset(OffsetKey{"CCSCustomHudLayout::m_strLayout"});
+    g_transmitComponentOffset = ProbeOffset(OffsetKey{"CBaseEntity::m_NetworkTransmitComponent"});
+    g_transmitOwnersOffset = ProbeOffset(OffsetKey{"CNetworkTransmitComponent::m_nTransmitStateOwnedCounter"});
     g_clientMessageSlot = ProbeOffset(OffsetKey{"IServerGameClients::ClientSvcUserMessage"});
     auto* messageEntry = ProbeSignature(SignatureKey{"IServerGameClients::ClientSvcUserMessage"});
     SchemaField field{};
-    if (!g_setClass || !g_setText || !g_setCapture || !g_finishSnapshots || g_clientMessageSlot < 0 || !messageEntry ||
-        !ResolveSchemaField(kLayoutClass, kLayoutField, sizeof(CUtlSymbolLarge), field) || field.offset != g_layoutOffset) {
+    if (!g_setClass || !g_setText || !g_setCapture || !g_finishSnapshots || !g_setTransmitState ||
+        g_clientMessageSlot < 0 || !messageEntry ||
+        !ResolveSchemaField(kLayoutClass, kLayoutField, sizeof(CUtlSymbolLarge), field) || field.offset != g_layoutOffset ||
+        !ResolveSchemaField("CBaseEntity", "m_NetworkTransmitComponent", 0, field) ||
+        field.offset != g_transmitComponentOffset ||
+        !ResolveSchemaField("CNetworkTransmitComponent", "m_nTransmitStateOwnedCounter", sizeof(std::uint8_t), field) ||
+        field.offset != g_transmitOwnersOffset) {
         return BridgeUnavailable("native setters, receive slot or layout schema do not match gamedata");
     }
 
     g_clients = s2sdk::QueryInterface("server", INTERFACEVERSION_SERVERGAMECLIENTS);
     g_network = s2sdk::QueryInterface("engine2", NETWORKSERVERSERVICE_INTERFACE_VERSION);
     if (!g_clients || !g_network) return BridgeUnavailable("missing game-clients or network-server interface");
-    if ((*static_cast<void***>(g_clients))[g_clientMessageSlot] != messageEntry) {
+    auto clickHook = polyhook::FindVirtual(g_clients, g_clientMessageSlot);
+    const auto original = clickHook ? polyhook::GetOriginalAddr(clickHook)
+                                    : (*static_cast<void***>(g_clients))[g_clientMessageSlot];
+    if (original != messageEntry) {
         return BridgeUnavailable("ClientSvcUserMessage slot does not match its signature");
     }
-    auto mapEnd = &INetworkServerService::DisconnectGameNow;
-    if (!DetachHooks()) return BridgeUnavailable("older hook registration has not detached");
-    g_mapHook = polyhook::FindVirtual2(g_network, reinterpret_cast<void*&>(mapEnd));
-    if (!g_mapHook || !polyhook::AddCallback(g_mapHook, CallbackType::Pre, BeforeMapEnd)) {
-        return BridgeUnavailable("could not observe DisconnectGameNow before map teardown");
+    const auto mapHook = FindMapHook();
+    if (mapHook) g_mapHook.Track();
+    if (!mapHook || !polyhook::AddCallback(mapHook, CallbackType::Pre, BeforeMapEnd)) {
+        return RollBackHooks("could not observe DisconnectGameNow before map teardown");
     }
 
     using enum polyhook::DataType;
-    g_clickHook = polyhook::FindVirtual(g_clients, g_clientMessageSlot);
-    if (!g_clickHook) {
-        g_clickHook = polyhook::HookVirtualTable(g_clients, g_clientMessageSlot, Void,
+    const bool ownClickHook = !clickHook;
+    if (ownClickHook) {
+        clickHook = polyhook::HookVirtualTable(g_clients, g_clientMessageSlot, Void,
             {Pointer, Int32, Int32, UInt32, Pointer}, -1, "IServerGameClients::ClientSvcUserMessage");
-        g_ownsClickHook = g_clickHook != nullptr;
     }
-    if (!g_clickHook || !polyhook::AddCallback(g_clickHook, CallbackType::Post, OnUserMessage)) {
-        const auto error = polyhook::GetError();
-        (void)DetachHooks();
-        return BridgeUnavailable(plg::string("could not observe ClientSvcUserMessage: ") + error);
+    if (clickHook) g_clickHook.Track(ownClickHook);
+    if (!clickHook || !polyhook::AddCallback(clickHook, CallbackType::Post, OnUserMessage)) {
+        return RollBackHooks(plg::string("could not observe ClientSvcUserMessage: ") + polyhook::GetError());
     }
 
-    for (const auto* event : kEvents) {
-        if (s2sdk::HookEvent(event, PlayerEvent, s2sdk::HookMode::Post) != s2sdk::EventHookError::Okay) {
-            for (std::size_t i = 0; i < g_eventCount; ++i) {
-                (void)s2sdk::UnhookEvent(kEvents[i], PlayerEvent, s2sdk::HookMode::Post);
-            }
-            g_eventCount = 0;
-            (void)DetachHooks();
-            return BridgeUnavailable(event);
+    for (std::size_t i = 0; i < kEvents.size(); ++i) {
+        if (s2sdk::HookEvent(kEvents[i], PlayerEvent, s2sdk::HookMode::Post) != s2sdk::EventHookError::Okay) {
+            return RollBackHooks(kEvents[i]);
         }
-        ++g_eventCount;
+        g_hookedEvents[i] = true;
     }
     s2sdk::OnServerCheckTransmit_Register(FilterTransmit);
+    g_transmitListening = true;
     s2sdk::OnClientDisconnect_Register2(ClientDisconnected, 100);
     s2sdk::OnClientSessionStart_Register2(ClientSessionStarted, 100);
     s2sdk::OnMapStart_Register2(MapStarted, 100);
@@ -376,11 +423,9 @@ void StartCustomHud() {
 bool ShutdownCustomHud() {
     g_stopping = true;
     CloseAll(HudCloseReason::ProviderUnload);
-    g_owners.clear();
+    g_owners.Clear();
+    const bool transmitClean = DetachTransmit();
     if (g_listening) {
-        // CheckTransmit may be on a snapshot worker. Join before removing the callback.
-        g_finishSnapshots(g_network);
-        s2sdk::OnServerCheckTransmit_Unregister(FilterTransmit);
         s2sdk::OnClientDisconnect_Unregister(ClientDisconnected);
         s2sdk::OnClientSessionStart_Unregister(ClientSessionStarted);
         s2sdk::OnMapStart_Unregister(MapStarted);
@@ -388,15 +433,8 @@ bool ShutdownCustomHud() {
         s2sdk::OnGameFrame_Unregister(ReapExpired);
         g_listening = false;
     }
-    for (std::size_t i = 0; i < g_eventCount; ++i) {
-        const auto result = s2sdk::UnhookEvent(kEvents[i], PlayerEvent, s2sdk::HookMode::Post);
-        if (result != s2sdk::EventHookError::Okay && result != s2sdk::EventHookError::NotActive) return false;
-    }
-    g_eventCount = 0;
-    if (!DetachHooks()) return false;
-    const std::lock_guard lock(g_transmitMutex);
-    g_recipients.clear();
-    return true;
+    const bool hooksClean = DetachHooks();
+    return transmitClean && hooksClean;
 }
 
 } // namespace funrounds::native::detail
@@ -406,32 +444,27 @@ using namespace funrounds::native::detail;
 extern "C" PLUGIN_API std::uint64_t HudRegisterOwner(Click onClick, Closed onClosed) {
     if (!OnGameThread() || g_stopping || !EnsureBridge()) return 0;
     const auto owner = HudOwnerId{NextGeneration()};
-    g_owners.emplace(owner, Owner{onClick, onClosed});
+    g_owners.Register(owner, onClick, onClosed);
     return static_cast<std::uint64_t>(owner);
 }
 
 extern "C" PLUGIN_API void HudUnregisterOwner(std::uint64_t owner) {
     if (!OnGameThread()) return;
-    const auto id = HudOwnerId{owner};
-    const auto registered = g_owners.find(id);
-    if (registered == g_owners.end()) return;
-    registered->second.closing = true;
-    while (const auto hud = g_layouts.First([id](const auto& item) { return item.owner == id; })) {
-        Close(*hud, HudCloseReason::OwnerUnload);
-    }
-    g_owners.erase(id);
+    g_owners.Unregister(HudOwnerId{owner}, g_layouts, [](HudId hud) { Close(hud, HudCloseReason::OwnerUnload); });
 }
 
 extern "C" PLUGIN_API std::uint64_t HudOpen(std::uint64_t owner, std::int32_t slot, const plg::string& resource) {
     if (!OnGameThread() || resource.empty() || !IsString(resource)) return 0;
     const auto ownerId = HudOwnerId{owner};
-    const auto registered = g_owners.find(ownerId);
-    if (registered == g_owners.end() || registered->second.closing) return 0;
     const auto connection = Connection(slot);
     if (!connection) return 0;
 
-    const auto entity = s2sdk::CreateEntityByName("custom_hud_layout");
-    if (!EntityFromHandle(entity)) return 0;
+    const auto prepared = g_owners.CreateBoundEntity(ownerId, *connection, []() -> std::optional<std::int32_t> {
+        const auto entity = s2sdk::CreateEntityByName("custom_hud_layout");
+        return EntityFromHandle(entity) ? std::optional{entity} : std::nullopt;
+    }, [slot] { return Connection(slot); }, [](auto entity) { s2sdk::RemoveEntity(entity); });
+    if (!prepared) return 0;
+    const auto entity = *prepared;
     const auto wire = static_cast<std::uint32_t>(CEntityHandle(entity).ToPackedInt());
     const auto id = HudId{NextGeneration()};
     if (wire >= kInvalidWire || !g_layouts.Add({id, ownerId, *connection, HandleFromEntity(s2sdk::GetClientPawn(slot)),

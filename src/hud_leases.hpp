@@ -82,4 +82,83 @@ private:
     std::unordered_set<std::uint32_t> issuedWires_;
 };
 
+template<class Click, class Closed>
+class HudOwners {
+public:
+    void Register(HudOwnerId id, Click click, Closed closed) {
+        owners_.emplace(id, Owner{click, closed});
+    }
+
+    bool CanOpen(HudOwnerId id) const {
+        const auto owner = owners_.find(id);
+        return owner != owners_.end() && !owner->second.closing;
+    }
+
+    Click ClickFor(HudOwnerId id) const {
+        const auto owner = owners_.find(id);
+        return owner != owners_.end() && !owner->second.closing ? owner->second.click : nullptr;
+    }
+
+    template<class Invoke>
+    void NotifyClosed(HudOwnerId id, Invoke invoke) {
+        const auto owner = owners_.find(id);
+        if (owner == owners_.end() || owner->second.suppressClosed || !owner->second.closed) return;
+        const bool wasNotifying = owner->second.notifyingClosed;
+        owner->second.notifyingClosed = true;
+        const auto restore = [&] {
+            const auto current = owners_.find(id);
+            if (current != owners_.end()) current->second.notifyingClosed = wasNotifying;
+        };
+        try {
+            invoke(owner->second.closed);
+        } catch (...) {
+            restore();
+            throw;
+        }
+        restore();
+    }
+
+    template<class Close>
+    void Unregister(HudOwnerId id, const HudLeases& layouts, Close close) {
+        const auto owner = owners_.find(id);
+        if (owner == owners_.end()) return;
+        if (owner->second.closing) {
+            owner->second.suppressClosed = true;
+            return; // The outer unregister still owns retirement.
+        }
+        owner->second.closing = true;
+        owner->second.suppressClosed = owner->second.notifyingClosed;
+        while (const auto hud = layouts.First([id](const auto& item) { return item.owner == id; })) {
+            close(*hud);
+        }
+        owners_.erase(id);
+    }
+
+    template<class Create, class CurrentConnection, class Discard>
+    std::optional<std::int32_t> CreateBoundEntity(HudOwnerId id, const HudConnection& initial,
+                                                   Create create, CurrentConnection current, Discard discard) const {
+        if (!CanOpen(id)) return std::nullopt;
+        const auto entity = create();
+        if (!entity) return std::nullopt;
+        // Creation dispatches engine listeners synchronously before the entity is spawned.
+        if (!CanOpen(id) || current() != initial) {
+            discard(*entity);
+            return std::nullopt;
+        }
+        return entity;
+    }
+
+    void Clear() { owners_.clear(); }
+
+private:
+    struct Owner {
+        Click click;
+        Closed closed;
+        bool closing{};
+        bool suppressClosed{};
+        bool notifyingClosed{};
+    };
+    std::map<HudOwnerId, Owner> owners_;
+};
+
 } // namespace funrounds::native::detail
