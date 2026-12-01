@@ -11,20 +11,27 @@ platform register/return contract with a synthetic target. `eyecheck <slot>`
 then calls the real pawn eye function: the native no-camera baseline, registered
 own camera, different external camera while the Hook remains installed, clean
 detach and reattachment. It compares all three components and requires distinct
-camera/pawn origins. Both platform raw ABI and two-BOT 64/96-distance eye checks have passed;
-input identity, retained driver failures and current scope are in the repository changelog and verification notes. Actual gun/knife/grenade/Use paths and client visuals follow the
-minimal boundary gate, as recorded in the current plan and status.
+camera/pawn origins. The [FunRounds camera acceptance record](https://github.com/Mai-Ooizumi/Imomoe-FunRounds-CS2/blob/9d14a4155dbb0dd222ac7c861c4da037a9918605/docs/STATUS.md#上一批第三人称与48预设交付)
+separates the two-platform ABI and 64/96-unit BOT checks from the subsequent
+gameplay and client trials.
+
 ## Build without changing the product
 
-Configure against the paired Plugify include root and generated S2SDK 3.5.2
-include root, then build Release:
+Run from the repository root. On Windows select the x64 Visual Studio generator
+for your installed MSVC toolchain; the Windows probe uses MASM. Set
+`$plugifyInclude` to the paired Plugify headers,
+and `$s2sdkInclude` and `$nativeInclude` to the generated S2SDK and NativeBase
+include roots, respectively.
 
 ```powershell
-cmake -S tests/third_person_minimal -B .work/third-person-minimal/build `
-  -DFUNROUNDS_PLUGIFY_INCLUDE_DIR=<plugify-include> `
-  -DFUNROUNDS_S2SDK_GENERATED_INCLUDE_DIR=<generated-s2sdk-include> `
-  -DFUNROUNDS_NATIVE_GENERATED_INCLUDE_DIR=<generated-native-include>
-cmake --build .work/third-person-minimal/build --config Release
+$work = if ($env:IMOMOE_WORK_ROOT) { $env:IMOMOE_WORK_ROOT } else { '.work' }
+$platform = if ($IsWindows) { 'windows-x64' } else { 'linux-x64' }
+$build = Join-Path $work "sessions/third-person-minimal/$platform"
+cmake -S tests/third_person_minimal -B $build -DCMAKE_BUILD_TYPE=Release `
+  "-DFUNROUNDS_PLUGIFY_INCLUDE_DIR=$plugifyInclude" `
+  "-DFUNROUNDS_S2SDK_GENERATED_INCLUDE_DIR=$s2sdkInclude" `
+  "-DFUNROUNDS_NATIVE_GENERATED_INCLUDE_DIR=$nativeInclude"
+cmake --build $build --config Release
 ```
 
 The Windows output is `bin/Release/third-person-minimal.dll`; the Linux output
@@ -76,12 +83,9 @@ The minimal checks do not automate player input. Actual attack/Use origins and n
 
 ## Retained failure: the aggregate return-replacement route
 
-IDA inspected the task-local database snapshots under `.work/third-person-abi-resume-r1`.
-The raw `server-win64.dll` and `server-linux.so` inputs are retained there;
-the consumed IDA caches can be regenerated from those modules.
-The Windows snapshot's input was `<cs2-win64>\game\csgo\bin\win64\server.dll`;
-the Linux input is the task-local copy of
-`<cs2-linux>/game/csgo/bin/linuxsteamrt64/libserver.so`.
+The addresses below refer to the original trial's
+`game/csgo/bin/win64/server.dll` and `game/csgo/bin/linuxsteamrt64/libserver.so`
+snapshots. For a later CS2 build, use the binaries from that build.
 Windows `server.dll` `sub_180B55060` takes `(pawn=RCX, output=RDX)`; its active-camera
 call at `0x180B55093` returns to `0x180B5509A` with pawn in `RDI` and output buffer
 in `RBX`, a narrow post-camera output site. The DB input and raw Windows module agree
@@ -106,7 +110,7 @@ is `0x1652429` (`C3`); the caller's vcall and result stores are `0xB71420`
 PolyHook 2.5.7's typed `ReturnSlot` is limited to 8 bytes; its raw `HookDetour2`
 callback runs before the trampoline and offers no post-return result override.
 That cannot replace Linux's 12-byte return, and a hook at the pawn's local return
-would miss the active-camera tail-call. That earlier return-replacement route failed. The current implementation instead changes only the temporary camera-services register before the original TEST/JZ, preserving the Windows output-buffer and Linux `XMM0`/`XMM1` contracts; its minimal boundary evidence is recorded in [STATUS](../../../docs/STATUS.md). See the [CS2Fixes fix](https://github.com/Source2ZE/CS2Fixes/commit/cd5c31ba5e8546e620dad179ae666796ee1d8e90)
+would miss the active-camera tail-call. That earlier return-replacement route failed. The current implementation instead changes only the temporary camera-services register before the original TEST/JZ, preserving the Windows output-buffer and Linux `XMM0`/`XMM1` contracts. See the [CS2Fixes fix](https://github.com/Source2ZE/CS2Fixes/commit/cd5c31ba5e8546e620dad179ae666796ee1d8e90)
 and the [PolyHook 2.5.7 callback header](https://github.com/untrustedmodders/plugify-plugin-polyhook/blob/v2.5.7/src/callback.hpp),
 [implementation](https://github.com/untrustedmodders/plugify-plugin-polyhook/blob/v2.5.7/src/callback.cpp),
 and [entry points](https://github.com/untrustedmodders/plugify-plugin-polyhook/blob/v2.5.7/src/plugin.cpp).

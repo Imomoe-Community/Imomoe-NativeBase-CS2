@@ -24,24 +24,19 @@ one temporary Plugify environment named `ghost_visibility_minimal`:
 - `driver.pplugin`;
 - `gamedata/ghost-visibility-minimal.jsonc`.
 
-Add this test environment only to the isolated test server's existing dependency
-overlay. Do not package it with FunRounds or load the production gameplay plugin
-as its substitute. On Windows use isolated server 27046; on Linux use 27045.
-Do not use 27015. Preserve the preexisting test server install and restore the
-overlay after the server has exited.
+Stage this diagnostic in the existing isolated test installation selected by
+your test profile. Keep it out of gameplay packages and production servers;
+restore the isolated server's original overlay after the process exits.
 
-## r3 thread diagnostic
+## Check the game thread
 
-r3 adds a test-only paired S2SDK manifest containing the existing
-`OnGameFrame_Register` and `OnGameFrame_Unregister` exports. The plugin records
+Use the paired S2SDK binary and descriptor selected by the [SDK lock](../../runtime/s2sdk.json).
+The [binding descriptor](../../bindings/s2sdk.pplugin) already includes
+`OnGameFrame_Register` and `OnGameFrame_Unregister`. The plugin records
 native thread IDs for the console-command callback, Plugify `OnPluginUpdate`,
 S2SDK `GameFrame`, and `CCSBot::IsVisible`; `status` reports them as
 `command_tid`, `update_tid`, `gameframe_tid`, and `isvisible_tid`, alongside
 call counts and `off_thread_calls`. The status fields and counters are atomic.
-The full test-only provider manifest is staged at
-`.work/ghost-visibility-minimal/r3/stage-r3/provider/s2sdk.pplugin` for use with
-the unchanged paired provider binary; it does not replace formal bindings or
-the product package.
 
 `status` is read-only and may run on any thread. Hook control commands are
 accepted only when the command callback is on the recorded GameFrame thread.
@@ -92,15 +87,14 @@ after 1.5 seconds. `sound_stop`, `stop`, `clear`, source death/disconnect, and
 plugin shutdown also request a stop. `status` reports the source handle and
 emit/stop counters. These counters prove only that the SDK calls were
 requested; confirm that the event loads on `de_dust2` from server logs and
-check the actual volume and direction in Mai's client window. Do not use
+check the actual volume and direction on a connected client. Do not use
 `Precache`'s S2SDK bookkeeping as evidence that the engine loaded this event.
 The zero-human RCON validator requires normal playback to start with
 `sv_cheats=0`, captures and restores `sv_hibernate_when_empty`, and temporarily
 enables `sv_cheats` only for `bot_kill` so source-death cleanup can be observed.
 It immediately verifies the original cheat value is restored.
 
-Use the S2SDK descriptor pinned by `runtime/s2sdk.json`, including the official
-GameFrame listener imports. While the production visibility hook is loaded,
+While the production visibility hook is loaded,
 use only the read-only `status`, `cvar`, `reload_schema`, and `snapshot`
 queries.
 
