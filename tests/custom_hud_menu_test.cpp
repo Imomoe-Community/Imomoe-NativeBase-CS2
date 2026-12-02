@@ -36,9 +36,11 @@ bool ReapLostSessions(const MenuHudPage& page) {
     const auto open = [&](HudConnection connection, std::uint32_t menu, std::uint32_t hud) {
         if (!leases.Add({HudId{hud}, HudOwnerId{1}, connection, 2, 2,
                         static_cast<std::int32_t>(hud), hud, true})) return false;
-        displays.OpenPage(connection.slot, menu, page, [hud] { return std::uint64_t{hud}; },
+        displays.ShowPage(connection.slot, menu, page, [hud] { return std::uint64_t{hud}; },
                            [](auto, auto&) { return true; }, close, [&] { valid = false; });
-        return valid && displays.Match(connection.slot, hud, menu) && leases.CaptureFor(connection) == HudId{hud};
+        const auto* display = displays.Current(connection.slot);
+        return valid && display && display->hud == hud && display->menu == menu &&
+               leases.CaptureFor(connection) == HudId{hud};
     };
     if (!open(closed, 4, 201) || !open(replaced, 7, 202) ||
         !open(steady, 9, 203) || !open(reused, 10, 205)) return false;
@@ -52,14 +54,14 @@ bool ReapLostSessions(const MenuHudPage& page) {
     displays.ReapLost(ownsSession, close);
     if (!valid || displays.Current(0) || displays.Current(1) || leases.Find(HudId{201}) ||
         leases.Find(HudId{202}) || leases.CaptureFor(closed) || leases.CaptureFor(replaced) ||
-        !displays.Match(2, 203, 9) || leases.CaptureFor(steady) != HudId{203} ||
+        !displays.Current(2) || leases.CaptureFor(steady) != HudId{203} ||
         displays.Current(3) || leases.Find(HudId{205}) || leases.CaptureFor(reused) ||
         active[3] != 10 || types.at(10) != "chat" ||
         active[1] != 8 || !open(replaced, 8, 204)) return false;
 
     defaultType = "chat";
     displays.ReapLost(ownsSession, close);
-    return valid && displays.Match(1, 204, 8) && leases.CaptureFor(replaced) == HudId{204} &&
+    return valid && displays.Current(1) && leases.CaptureFor(replaced) == HudId{204} &&
            !displays.Current(2) && !leases.CaptureFor(steady) && active[2] == 9 && active[3] == 10;
 }
 
@@ -94,23 +96,32 @@ int main() {
     auto fallback = [&] { events.push_back(0); };
     auto success = [](auto, auto&) { return true; };
     auto id = [](std::uint64_t hud) { return [hud] { return hud; }; };
-    displays.OpenPage(0, 4, *first, id(101), success, close, fallback);
-    const auto* old = displays.Match(0, 101, 4);
-    if (!old || old->page.offset != 0 || displays.Take(0, 9) || displays.Take(0, 4) != 101) {
+    displays.ShowPage(0, 4, *first, id(101), success, close, fallback);
+    const auto* old = displays.Current(0);
+    if (!old || old->menu != 4 || old->hud != 101 || old->page.offset != 0 || displays.Take(0, 9)) {
         std::cerr << "HUD display did not bind to its SDK session\n";
         return 1;
     }
-    displays.OpenPage(0, 4, *second, id(102), success, close, fallback);
-    const auto* current = displays.Match(0, 102, 4);
-    if (!current || current->page.offset != 8 || displays.Match(0, 101, 4) ||
-        displays.Match(1, 102, 4) || displays.Match(0, 102, 8)) {
-        std::cerr << "An obsolete HUD generation can address the new page\n";
+    const auto revision = old->revision;
+    displays.ShowPage(0, 4, *first, id(0), success, close, fallback);
+    const auto* current = displays.Current(0);
+    if (!current || current->hud != 101 || current->revision != revision + 1 ||
+        current->page.offset != 0 || !events.empty()) {
+        std::cerr << "Same-page redraw must reuse the HUD and advance its revision\n";
+        return 1;
+    }
+    displays.ShowPage(0, 6, *first, id(102), success, close, fallback);
+    current = displays.Current(0);
+    if (!current || current->menu != 6 || current->hud != 102 || current->page.offset != 0 ||
+        current->revision != revision + 2 || events != std::vector<std::uint64_t>{101}) {
+        std::cerr << "Changing menus at the same offset must still replace the HUD\n";
         return 1;
     }
 
-    displays.OpenPage(1, 8, *first, id(0), success, close, fallback);
-    displays.OpenPage(1, 8, *first, id(103), [](auto, auto&) { return false; }, close, fallback);
-    displays.OpenPage(1, 8, *first, id(104), [](auto, auto&) -> bool {
+    events.clear();
+    displays.ShowPage(1, 8, *first, id(0), success, close, fallback);
+    displays.ShowPage(1, 8, *first, id(103), [](auto, auto&) { return false; }, close, fallback);
+    displays.ShowPage(1, 8, *first, id(104), [](auto, auto&) -> bool {
         throw std::runtime_error("render failed");
     }, close, fallback);
     if (displays.Current(1) || events != std::vector<std::uint64_t>{0, 103, 0, 104, 0}) {
@@ -119,11 +130,11 @@ int main() {
     }
 
     events.clear();
-    displays.OpenPage(1, 7, *first, id(105), success, close, fallback);
+    displays.ShowPage(1, 7, *first, id(105), success, close, fallback);
     displays.Shutdown([&](int slot, std::uint32_t menu) {
         events.push_back(displays.Current(slot) ? 0 : menu);
     }, close);
-    if (events != std::vector<std::uint64_t>{102, 4, 105, 7} ||
+    if (events != std::vector<std::uint64_t>{102, 6, 105, 7} ||
         displays.Current(0) || displays.Current(1)) {
         std::cerr << "Provider shutdown must retire HUDs before ending SDK sessions\n";
         return 1;

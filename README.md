@@ -49,7 +49,9 @@
 
 在服务端和获准使用鼠标菜单的客户端挂载通用模板的 `panorama/layout/custom_game/imomoe_ui/menu.vxml_c` 与 `panorama/styles/custom_game/imomoe_ui/menu.vcss_c`。服务端只能核对自己的资源；消费插件须先确认客户端已挂载，再选择 S2SDK 的 `custom_hud` 类型。否则使用数字菜单。
 
-用 S2SDK 管理标题、选项、分页和会话回调，鼠标布局每页最多八行。每次重绘都换一份布局，点击只投递到当前页原来的绝对选项索引。原位更新选项后可在游戏线程调用 `RefreshCustomHudMenu(slot, menuId)`，保留当前页、翻页历史和超时。无法显示时不抢占现有捕获，清理本菜单并以 `Interrupted` 结束 SDK 会话；调用 `DisplayMenu` 后检查 `GetClientMenu`，并在显示失败时让消费插件打开数字菜单。消费插件卸载前用 `DestroyMenu` 销毁自己的菜单句柄。
+用 S2SDK 管理标题、选项、分页和会话回调，鼠标布局每页最多八行。同一菜单的同一页内，保持菜单打开的点击和 `RefreshCustomHudMenu(slot, menuId)` 会原位重绘，复用 HUD 和输入捕获，鼠标光标不会回中。翻页或切换菜单会创建新一代 HUD，拒绝来自旧页面的迟到点击。同页刷新时，保留下来的按钮应继续对应原来的操作。
+
+在游戏线程调用 `RefreshCustomHudMenu`，可保留当前页偏移、翻页历史和超时。无法显示时不抢占其他 HUD 的输入捕获，清理本菜单并以 `Interrupted` 结束 SDK 会话；调用 `DisplayMenu` 后检查 `GetClientMenu`，并在显示失败时让消费插件打开数字菜单。消费插件卸载前用 `DestroyMenu` 销毁自己的菜单句柄。
 
 ### 构建与 CI 产物 / Building & CI Outputs
 

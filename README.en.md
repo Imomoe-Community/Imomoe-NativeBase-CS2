@@ -46,7 +46,9 @@ Enable `HudSetCapture` when the layout needs the mouse. Disabling capture leaves
 
 Mount the template's `panorama/layout/custom_game/imomoe_ui/menu.vxml_c` and `panorama/styles/custom_game/imomoe_ui/menu.vcss_c` on the server and on clients using mouse menus. The server can only verify its own mount. Choose the S2SDK `custom_hud` type once the client's mount is confirmed; otherwise use the digit menu.
 
-Use S2SDK to manage the title, items, pagination and session callbacks, with at most eight rows per page. Each redraw creates a new layout, and a click addresses only its displayed page's absolute item index. After updating items in place, call `RefreshCustomHudMenu(slot, menuId)` on the game thread to redraw without resetting the page, navigation history, or timeout. On display failure the backend keeps any existing capture in place, retires its own layout and ends the S2SDK session with `Interrupted`. Check `GetClientMenu` after `DisplayMenu` and open the consumer's digit menu if the display failed. Call `DestroyMenu` for consumer-owned handles before unloading.
+Use S2SDK to manage the title, items, pagination and session callbacks, with at most eight rows per page. Stay-open clicks and `RefreshCustomHudMenu(slot, menuId)` redraw the same menu and page in place, retaining the HUD and input capture without recentering the mouse cursor. Page turns and menu changes open a new HUD generation so late clicks from the previous view are rejected. Keep the actions of retained buttons stable during a same-page refresh.
+
+Call `RefreshCustomHudMenu` on the game thread to preserve the page offset, navigation history, and timeout. On display failure the backend leaves other HUDs' capture alone, retires its own layout, and ends the S2SDK session with `Interrupted`. Check `GetClientMenu` after `DisplayMenu` and open the consumer's digit menu if the display failed. Call `DestroyMenu` for consumer-owned handles before unloading.
 
 ### Building & CI Outputs
 

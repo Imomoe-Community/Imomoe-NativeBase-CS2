@@ -65,6 +65,17 @@ bool Render(std::uint64_t hud, std::uint32_t menu, int slot, MenuHudPage& page) 
             return false;
         }
     }
+    for (int row = page.rows; row < kMenuHudRows; ++row) {
+        const plg::string button(std::format("Item{}", row + 1));
+        if (!HudSetText(hud, plg::string(std::format("ItemText{}", row + 1)),
+                       plg::string(std::format("item_{}", row + 1)), "") ||
+            !HudSetClass(hud, button, "disabled", false) ||
+            !HudSetClass(hud, button, "spacer", false) ||
+            !HudSetClass(hud, button, "selected", false) ||
+            !HudSetClass(hud, button, "hidden", true)) {
+            return false;
+        }
+    }
     return HudSetClass(hud, "Previous", "hidden", !page.previous) &&
            HudSetClass(hud, "Next", "hidden", !page.next) &&
            HudSetClass(hud, "Close", "hidden", !(page.exit || page.back)) &&
@@ -86,13 +97,16 @@ void Clicked(std::uint64_t hud, int slot, const plg::string& button) {
     const auto selection = display->page.Resolve(std::string_view(button.data(), button.size()));
     if (!selection) return;
     switch (selection->action) {
-    case MenuHudAction::Item:
+    case MenuHudAction::Item: {
         if (!s2sdk::IsMenuItemSelectable(menu, selection->item)) return;
+        const auto revision = display->revision;
         s2sdk::SetClientMenuCursor(slot, selection->item);
-        if (s2sdk::SelectMenuItem(slot, selection->item) && g_displays.Match(slot, hud, menu)) {
-            DisplayMenu(menu, slot);
+        if (s2sdk::SelectMenuItem(slot, selection->item)) {
+            const auto* active = g_displays.Current(slot);
+            if (active && active->revision == revision) DisplayMenu(menu, slot);
         }
         break;
+    }
     case MenuHudAction::Previous:
         s2sdk::MenuPrevPage(slot);
         break;
@@ -123,9 +137,6 @@ void DisplayMenu(std::uint32_t menu, int slot) {
         CloseMenu(menu, slot);
         return;
     }
-    const auto* previous = g_displays.Current(slot);
-    const bool redisplay = previous && previous->menu == menu;
-    if (previous) CloseMenu(previous->menu, slot);
     const char* failure = "backend is stopping or the SDK page exceeds eight rows";
     const auto fallback = [&] {
         s2sdk::PrintToServer(plg::string(std::format(
@@ -137,16 +148,17 @@ void DisplayMenu(std::uint32_t menu, int slot) {
                                        s2sdk::ClientMenuHasPrevPage(slot), s2sdk::ClientMenuHasNextPage(slot),
                                        s2sdk::GetMenuExitButton(menu), s2sdk::GetMenuExitBackButton(menu));
     if (g_stopping || !page) {
+        if (const auto* display = g_displays.Current(slot)) CloseMenu(display->menu, slot);
         fallback();
         return;
     }
 
-    g_displays.OpenPage(slot, menu, *page, [&] {
-        // Verify both server-mounted resources on a new display session. The consumer
+    g_displays.ShowPage(slot, menu, *page, [&] {
+        // Verify both server-mounted resources before opening a HUD. The consumer
         // is responsible for confirming client availability before choosing this type.
         failure = "compiled menu layout or stylesheet is not mounted on the server";
-        if (!redisplay && (s2sdk::ReadFileVPK(kLayout, "GAME").empty() ||
-                           s2sdk::ReadFileVPK(kStyle, "GAME").empty())) return std::uint64_t{};
+        if (s2sdk::ReadFileVPK(kLayout, "GAME").empty() ||
+            s2sdk::ReadFileVPK(kStyle, "GAME").empty()) return std::uint64_t{};
         failure = "could not open a private HUD entity";
         if (!g_owner) g_owner = HudRegisterOwner(Clicked, HudRetired);
         return g_owner ? HudOpen(g_owner, slot, kLayout) : 0;
@@ -160,8 +172,8 @@ void DisplayMenu(std::uint32_t menu, int slot) {
 } // namespace
 
 void ReapLostCustomHudMenus() {
-    // S2SDK resolves its close callback from the menu's current type. A type
-    // change can therefore bypass ours. Retire our HUD without modifying SDK state.
+    // S2SDK resolves the close callback from the current menu type, so a type
+    // change can bypass ours. Retire only our layout without modifying SDK state.
     g_displays.ReapLost(OwnsSession, HudClose);
 }
 
@@ -169,10 +181,10 @@ bool RefreshMenuHud(int slot, std::uint32_t menu) {
     const auto* display = g_displays.Current(slot);
     if (!display || display->menu != menu) return false;
     // DisplayMenu checks ownership and retires a stale lease without touching SDK state.
-    const auto previous = display->hud;
+    const auto previous = display->revision;
     DisplayMenu(menu, slot);
     const auto* updated = g_displays.Current(slot);
-    return updated && updated->menu == menu && updated->hud != previous;
+    return updated && updated->menu == menu && updated->revision > previous;
 }
 
 void StartCustomHudMenu() {

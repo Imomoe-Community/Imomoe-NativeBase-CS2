@@ -72,6 +72,7 @@ public:
         std::uint32_t menu;
         std::uint64_t hud;
         MenuHudPage page;
+        std::uint64_t revision;
     };
 
     const Display* Current(int slot) const {
@@ -79,28 +80,35 @@ public:
         return it == displays_.end() ? nullptr : &it->second;
     }
 
-    const Display* Match(int slot, std::uint64_t hud, std::uint32_t menu) const {
-        const auto* display = Current(slot);
-        return display && display->hud == hud && display->menu == menu ? display : nullptr;
-    }
-
-    // Callers retire the old generation before allocating new HUD. An engine
-    // listener may open a newer display while allocation dispatches callbacks.
     template<class Open, class Render, class Close, class Fallback>
-    void OpenPage(int slot, std::uint32_t menu, MenuHudPage page,
+    void ShowPage(int slot, std::uint32_t menu, MenuHudPage page,
                   Open open, Render render, Close close, Fallback fallback) {
-        std::uint64_t hud{};
-        try {
-            hud = open();
-            if (hud && !Current(slot) && render(hud, page) &&
-                displays_.emplace(slot, Display{menu, hud, page}).second) {
-                return;
+        if (const auto* previous = Current(slot)) {
+            const auto hud = previous->hud;
+            const auto revision = previous->revision;
+            auto rendered = page;
+            bool updated = false;
+            // A click identifies only the HUD and row, not the menu or page.
+            if (previous->menu == menu && previous->page.offset == page.offset) {
+                try {
+                    updated = render(hud, rendered);
+                } catch (...) {
+                    // A failed write retires the partially updated layout.
+                }
             }
-        } catch (...) {
-            // Engine setup and allocation failures follow the same retirement path.
+            const auto it = displays_.find(slot);
+            if (it != displays_.end()) {
+                if (it->second.revision != revision) return;
+                if (updated) {
+                    it->second = Display{menu, hud, rendered, ++revision_};
+                    return;
+                }
+                displays_.erase(it);
+                close(hud);
+                if (Current(slot)) return;
+            }
         }
-        if (hud) close(hud);
-        if (!Current(slot)) fallback();
+        OpenPage(slot, menu, page, open, render, close, fallback);
     }
 
     std::uint64_t Take(int slot, std::uint32_t menu) {
@@ -135,6 +143,27 @@ public:
     }
 
 private:
+    // Callers retire the old generation before allocating new HUD. An engine
+    // listener may open a newer display while allocation dispatches callbacks.
+    template<class Open, class Render, class Close, class Fallback>
+    void OpenPage(int slot, std::uint32_t menu, MenuHudPage page,
+                  Open open, Render render, Close close, Fallback fallback) {
+        std::uint64_t hud{};
+        try {
+            hud = open();
+            if (hud && !Current(slot) && render(hud, page) &&
+                displays_.emplace(slot, Display{menu, hud, page, revision_ + 1}).second) {
+                ++revision_;
+                return;
+            }
+        } catch (...) {
+            // Engine setup and allocation failures follow the same retirement path.
+        }
+        if (hud) close(hud);
+        if (!Current(slot)) fallback();
+    }
+
+    std::uint64_t revision_{};
     std::map<int, Display> displays_;
 };
 

@@ -8,6 +8,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [0.6.1] - 2026-12-02
+
+- **鼠标菜单 / Mouse menus:** 同一菜单同一页内，保持打开的点击和 `RefreshCustomHudMenu` 原位重绘，不重置鼠标光标；较短页面会清空并隐藏多余行。翻页或切换菜单会创建新一代 HUD，拒绝旧页面的迟到点击。 / Stay-open clicks and `RefreshCustomHudMenu` redraw the same menu and page in place without resetting the mouse cursor, clearing and hiding any unused rows. Page turns and menu changes open a new HUD generation to reject late clicks from the previous view.
+
 ## [0.6.0] - 2026-12-01
 
 - **私有自定义 HUD / Private custom HUD:** 新增薄引擎桥接，按连接隔离布局、写入逐玩家覆盖、管理本插件的输入捕获租约，并派发受租约约束的点击。 / Adds a thin bridge for connection-private layouts, per-player overrides, input capture leases and lease-scoped click delivery.
