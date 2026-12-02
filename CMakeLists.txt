@@ -2,7 +2,7 @@
 cmake_minimum_required(VERSION 3.24)
 
 if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
-    project(imomoe_native_base LANGUAGES CXX)
+    project(imomoe_native_base VERSION 0.7.0 LANGUAGES CXX)
 endif()
 
 option(FUNROUNDS_NATIVE_BUILD_TESTS "Build native boundary tests" OFF)

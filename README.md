@@ -19,7 +19,7 @@
 
 ### 项目简介 / Overview
 
-**imomoe_native_base** 是由 `FunRounds` 与 `Imomoe-Admin` 共用的原生 C++23 [Plugify](https://github.com/untrustedmodders/plugify) 底层插件，统一维护全部引擎 Hook、内存补丁与 Gamedata（[imomoe-native-base.jsonc](gamedata/imomoe-native-base.jsonc)）。`FunRounds` 将玩法逻辑与配置保留在 Rust；`Imomoe-Admin` 无需依赖 `FunRounds` 即可直接调用 `GetClientUserID(slot)`（返回当前引擎 userid，无效或未连接槽位返回 `-1`）。
+**imomoe_native_base** 0.7.0 是由 `FunRounds` 与 `Imomoe-Admin` 共用的原生 C++23 [Plugify](https://github.com/untrustedmodders/plugify) 底层插件，统一维护全部引擎 Hook、内存补丁与 Gamedata（[imomoe-native-base.jsonc](gamedata/imomoe-native-base.jsonc)）。`FunRounds` 将玩法逻辑与配置保留在 Rust；`Imomoe-Admin` 无需依赖 `FunRounds` 即可直接调用 `GetClientUserID(slot)`（返回当前引擎 userid，无效或未连接槽位返回 `-1`）。
 <sub><sup>**imomoe_native_base** is the shared native C++23 [Plugify](https://github.com/untrustedmodders/plugify) provider used by `FunRounds` and `Imomoe-Admin`. It owns the engine hooks and gamedata ([imomoe-native-base.jsonc](gamedata/imomoe-native-base.jsonc)). `FunRounds` keeps gameplay and configuration in Rust, while `Imomoe-Admin` can call `GetClientUserID(slot)` (returning the current engine userid, or `-1` for an invalid or disconnected slot) without `FunRounds`.</sup></sub>
 
 ---
@@ -47,11 +47,24 @@
 
 #### S2SDK 鼠标菜单
 
-在服务端和获准使用鼠标菜单的客户端挂载通用模板的 `panorama/layout/custom_game/imomoe_ui/menu.vxml_c` 与 `panorama/styles/custom_game/imomoe_ui/menu.vcss_c`。服务端只能核对自己的资源；消费插件须先确认客户端已挂载，再选择 S2SDK 的 `custom_hud` 类型。否则使用数字菜单。
+在服务端和使用鼠标菜单的客户端挂载模板的 `panorama/layout/custom_game/imomoe_ui/menu.vxml_c` 与 `panorama/styles/custom_game/imomoe_ui/menu.vcss_c`。服务端只能核对自己的资源；未确认客户端挂载时，使用数字菜单。
 
-用 S2SDK 管理标题、选项、分页和会话回调，鼠标布局每页最多八行。同一菜单的同一页内，保持菜单打开的点击和 `RefreshCustomHudMenu(slot, menuId)` 会原位重绘，复用 HUD 和输入捕获，鼠标光标不会回中。翻页或切换菜单会创建新一代 HUD，拒绝来自旧页面的迟到点击。同页刷新时，保留下来的按钮应继续对应原来的操作。
+- `custom_hud` 打开即捕获鼠标，适合管理菜单和目标选择。
+- `custom_hud_passive` 打开时不捕获鼠标，适合广播投票。消费插件可在 `!vote` 中调用 `SetCustomHudMenuCapture(slot, menuId, true)` 原位捕获鼠标。点击 **收起鼠标** 只释放捕获，保留投票；**返回** 仍执行返回，点击选项仍遵循 SDK 的选择后关闭设置。
 
-在游戏线程调用 `RefreshCustomHudMenu`，可保留当前页偏移、翻页历史和超时。无法显示时不抢占其他 HUD 的输入捕获，清理本菜单并以 `Interrupted` 结束 SDK 会话；调用 `DisplayMenu` 后检查 `GetClientMenu`，并在显示失败时让消费插件打开数字菜单。消费插件卸载前用 `DestroyMenu` 销毁自己的菜单句柄。
+两种菜单在连接和 S2SDK 会话有效期间，都能跨死亡、重生、换队和接管 BOT 保持显示。`HudOpen` 打开的玩法 HUD 仍在死亡、换队或 Pawn 更换时关闭。未捕获的菜单不争用捕获租约；显式开启捕获会替换当前持有者。如果被替换的是已捕获的鼠标菜单，其 SDK 会话以 `Interrupted` 结束。S2SDK 仍只允许每个槽位同时打开一个菜单会话。
+
+用 S2SDK 管理标题、选项、分页（每页最多八行）和会话回调。同页的保留菜单点击和 `RefreshCustomHudMenu(slot, menuId)` 会原位重绘，保留当前页、翻页历史、超时和捕获状态，鼠标不会回中。翻页或切换菜单会创建新一代 HUD，拒绝旧页面的迟到点击。同页刷新时，保留按钮的操作应保持一致。打开捕获式菜单不会抢占其他 HUD；无法显示时以 `Interrupted` 结束 SDK 会话。调用 `DisplayMenu` 后检查 `GetClientMenu`，需要时再打开数字菜单。
+
+需要在导航按钮上方显示复选框时，在显示每个需要它的菜单或子菜单之前，从游戏线程调用 `SetCustomHudMenuToggle(menuId, label, checked, onToggle)`。回调收到 `(slot, menuId)`；更新状态后，对每个正在显示的槽位调用 `RefreshCustomHudMenu`。空标签或空回调会清除配置。同一菜单 ID 的多个显示实例共享配置，最后一个实例关闭时清除；释放回调前先清除配置或销毁菜单。
+
+0.7.0 的 `menu.xml` 模板约定：
+
+- 未捕获时为 `MenuRoot` 添加 `passive`，并隐藏 `Previous`、`Next`、`Close`。
+- `PassiveHint` 使用对话变量 `passive_hint` 和 `hidden` 类，未捕获时显示“输入 !vote 捕获鼠标投票”。
+- `FooterToggle` 是导航上方的按钮，使用 `checked` 和 `hidden` 类；标签面板 `FooterToggleText` 使用对话变量 `footer_toggle`。复选框只在已配置且捕获鼠标时显示。
+
+旧编译布局仍可显示已有选项和导航；提示和复选框需要挂载新版模板。
 
 ### 构建与 CI 产物 / Building & CI Outputs
 

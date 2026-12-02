@@ -18,6 +18,12 @@ enum class HudCloseReason : std::int32_t {
     Explicit, Replaced, Death, TeamChange, PawnChange, Disconnect, MapEnd, OwnerUnload, ProviderUnload, EntityRemoved,
 };
 
+enum class HudLifetime { Life, Connection };
+
+constexpr bool IsHudLifeEvent(HudCloseReason reason) {
+    return reason == HudCloseReason::Death || reason == HudCloseReason::TeamChange || reason == HudCloseReason::PawnChange;
+}
+
 struct HudConnection {
     int slot;
     std::uint64_t session;
@@ -36,6 +42,23 @@ struct HudLayout {
     std::int32_t entity;
     std::uint32_t wire;
     bool captured{};
+    HudLifetime lifetime{HudLifetime::Life};
+
+    bool ClosesOnSlotEvent(int slot, HudCloseReason reason) const {
+        return connection.slot == slot && (!IsHudLifeEvent(reason) || lifetime == HudLifetime::Life);
+    }
+
+    template<class Team, class Pawn, class EntityExists>
+    std::optional<HudCloseReason> Expired(const std::optional<HudConnection>& current,
+                                          Team currentTeam, Pawn currentPawn, EntityExists entityExists) const {
+        if (current != connection) return HudCloseReason::Disconnect;
+        if (lifetime == HudLifetime::Life) {
+            if (currentTeam() != team) return HudCloseReason::TeamChange;
+            if (currentPawn() != pawn) return HudCloseReason::PawnChange;
+        }
+        if (!entityExists()) return HudCloseReason::EntityRemoved;
+        return std::nullopt;
+    }
 };
 
 class HudLeases {

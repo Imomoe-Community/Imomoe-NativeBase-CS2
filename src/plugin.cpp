@@ -43,7 +43,6 @@ namespace {
 class NativeBasePlugin final : public plg::Plugin {
 public:
     plg::PluginResult OnPluginStart() override {
-        funrounds::native::detail::StartCustomHud();
 #if defined(FUNROUNDS_NATIVE_LIFECYCLE_PROBE)
         try {
             const auto fail = [](const char* message) {
@@ -76,7 +75,6 @@ public:
             if (!funrounds::native::detail::ProbeTouchUnhookContract(17)) {
                 return fail(funrounds::native::detail::TouchUnhookProbeFailure());
             }
-            return {};
         } catch (...) {
             (void)funrounds::native::detail::ShutdownDamage();
             (void)funrounds::native::detail::ShutdownSuicide();
@@ -86,9 +84,9 @@ public:
             (void)funrounds::native::detail::StopLifecycleProbe();
             return plg::PluginResult{"Native lifecycle probe threw"};
         }
-#else
-        return {};
 #endif
+        funrounds::native::detail::StartCustomHud();
+        return {};
     }
 
     plg::PluginResult OnPluginEnd() override {

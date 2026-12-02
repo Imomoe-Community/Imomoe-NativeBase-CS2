@@ -25,8 +25,11 @@ bool ReapLostSessions(const MenuHudPage& page) {
     std::string_view defaultType = "CUSTOM_HUD";
     const auto getMenu = [&](int slot) { return active.at(static_cast<std::size_t>(slot)); };
     const auto menuType = [&](std::uint32_t menu) { return types.at(menu); };
+    const auto sessionMode = [&](int slot, std::uint32_t menu) {
+        return MenuHudSessionMode(slot, menu, getMenu, menuType, [&] { return defaultType; });
+    };
     const auto ownsSession = [&](int slot, std::uint32_t menu) {
-        return MenuHudOwnsSession(slot, menu, getMenu, menuType, [&] { return defaultType; });
+        return sessionMode(slot, menu).has_value();
     };
     bool valid = true;
     const auto close = [&](std::uint64_t hud) {
@@ -36,7 +39,8 @@ bool ReapLostSessions(const MenuHudPage& page) {
     const auto open = [&](HudConnection connection, std::uint32_t menu, std::uint32_t hud) {
         if (!leases.Add({HudId{hud}, HudOwnerId{1}, connection, 2, 2,
                         static_cast<std::int32_t>(hud), hud, true})) return false;
-        displays.ShowPage(connection.slot, menu, page, [hud] { return std::uint64_t{hud}; },
+        displays.ShowPage(connection.slot, menu, page, MenuHudMode::Interactive, true,
+                           [hud] { return std::uint64_t{hud}; },
                            [](auto, auto&) { return true; }, close, [&] { valid = false; });
         const auto* display = displays.Current(connection.slot);
         return valid && display && display->hud == hud && display->menu == menu &&
@@ -51,7 +55,8 @@ bool ReapLostSessions(const MenuHudPage& page) {
     active[1] = 8;
     types.at(10) = "chat"; // SetMenuType(10, "chat"), followed by DisplayMenu(10, 3).
     if (ownsSession(3, 10) || !ownsSession(2, 9)) return false;
-    displays.ReapLost(ownsSession, close);
+    const auto reap = [&](int, const MenuHudDisplays::Display& display) { close(display.hud); };
+    displays.ReapLost(ownsSession, reap);
     if (!valid || displays.Current(0) || displays.Current(1) || leases.Find(HudId{201}) ||
         leases.Find(HudId{202}) || leases.CaptureFor(closed) || leases.CaptureFor(replaced) ||
         !displays.Current(2) || leases.CaptureFor(steady) != HudId{203} ||
@@ -59,8 +64,10 @@ bool ReapLostSessions(const MenuHudPage& page) {
         active[3] != 10 || types.at(10) != "chat" ||
         active[1] != 8 || !open(replaced, 8, 204)) return false;
 
+    defaultType = "CUSTOM_HUD_PASSIVE";
+    if (sessionMode(2, 9) != MenuHudMode::Passive) return false;
     defaultType = "chat";
-    displays.ReapLost(ownsSession, close);
+    displays.ReapLost(ownsSession, reap);
     return valid && displays.Current(1) && leases.CaptureFor(replaced) == HudId{204} &&
            !displays.Current(2) && !leases.CaptureFor(steady) && active[2] == 9 && active[3] == 10;
 }
@@ -76,14 +83,15 @@ int main() {
         std::cerr << "Losing the SDK session must release only the old HUD and its capture\n";
         return 1;
     }
+    constexpr auto mode = MenuHudMode::Interactive;
     first->selectable[7] = second->selectable[0] = last->selectable[1] = true;
-    if (first->Resolve("Item8") != MenuHudSelection{MenuHudAction::Item, 7} ||
-        second->Resolve("Item1") != MenuHudSelection{MenuHudAction::Item, 8} ||
-        last->Resolve("Item2") != MenuHudSelection{MenuHudAction::Item, 17} ||
-        last->Resolve("Item1") || last->Resolve("Item3") || last->Resolve("Next") || first->Resolve("Previous") ||
-        first->Resolve("Item01") || first->Resolve("Item0") ||
-        first->Resolve("Close") != MenuHudSelection{MenuHudAction::Exit} ||
-        last->Resolve("Close") != MenuHudSelection{MenuHudAction::Back} ||
+    if (first->Resolve("Item8", mode) != MenuHudSelection{MenuHudAction::Item, 7} ||
+        second->Resolve("Item1", mode) != MenuHudSelection{MenuHudAction::Item, 8} ||
+        last->Resolve("Item2", mode) != MenuHudSelection{MenuHudAction::Item, 17} ||
+        last->Resolve("Item1", mode) || last->Resolve("Item3", mode) || last->Resolve("Next", mode) || first->Resolve("Previous", mode) ||
+        first->Resolve("Item01", mode) || first->Resolve("Item0", mode) ||
+        first->Resolve("Close", mode) != MenuHudSelection{MenuHudAction::Exit} ||
+        last->Resolve("Close", mode) != MenuHudSelection{MenuHudAction::Back} ||
         MenuHudPage::Make(18, 0, 0, false, false, true, false) ||
         MenuHudPage::Make(18, 0, 9, false, true, true, false)) {
         std::cerr << "HUD rows or navigation do not map to the SDK page\n";
@@ -96,21 +104,21 @@ int main() {
     auto fallback = [&] { events.push_back(0); };
     auto success = [](auto, auto&) { return true; };
     auto id = [](std::uint64_t hud) { return [hud] { return hud; }; };
-    displays.ShowPage(0, 4, *first, id(101), success, close, fallback);
+    displays.ShowPage(0, 4, *first, MenuHudMode::Interactive, true, id(101), success, close, fallback);
     const auto* old = displays.Current(0);
     if (!old || old->menu != 4 || old->hud != 101 || old->page.offset != 0 || displays.Take(0, 9)) {
         std::cerr << "HUD display did not bind to its SDK session\n";
         return 1;
     }
     const auto revision = old->revision;
-    displays.ShowPage(0, 4, *first, id(0), success, close, fallback);
+    displays.ShowPage(0, 4, *first, MenuHudMode::Interactive, true, id(0), success, close, fallback);
     const auto* current = displays.Current(0);
     if (!current || current->hud != 101 || current->revision != revision + 1 ||
         current->page.offset != 0 || !events.empty()) {
         std::cerr << "Same-page redraw must reuse the HUD and advance its revision\n";
         return 1;
     }
-    displays.ShowPage(0, 6, *first, id(102), success, close, fallback);
+    displays.ShowPage(0, 6, *first, MenuHudMode::Interactive, true, id(102), success, close, fallback);
     current = displays.Current(0);
     if (!current || current->menu != 6 || current->hud != 102 || current->page.offset != 0 ||
         current->revision != revision + 2 || events != std::vector<std::uint64_t>{101}) {
@@ -119,9 +127,10 @@ int main() {
     }
 
     events.clear();
-    displays.ShowPage(1, 8, *first, id(0), success, close, fallback);
-    displays.ShowPage(1, 8, *first, id(103), [](auto, auto&) { return false; }, close, fallback);
-    displays.ShowPage(1, 8, *first, id(104), [](auto, auto&) -> bool {
+    displays.ShowPage(1, 8, *first, MenuHudMode::Interactive, true, id(0), success, close, fallback);
+    displays.ShowPage(1, 8, *first, MenuHudMode::Interactive, true, id(103),
+                      [](auto, auto&) { return false; }, close, fallback);
+    displays.ShowPage(1, 8, *first, MenuHudMode::Interactive, true, id(104), [](auto, auto&) -> bool {
         throw std::runtime_error("render failed");
     }, close, fallback);
     if (displays.Current(1) || events != std::vector<std::uint64_t>{0, 103, 0, 104, 0}) {
@@ -130,7 +139,7 @@ int main() {
     }
 
     events.clear();
-    displays.ShowPage(1, 7, *first, id(105), success, close, fallback);
+    displays.ShowPage(1, 7, *first, MenuHudMode::Interactive, true, id(105), success, close, fallback);
     displays.Shutdown([&](int slot, std::uint32_t menu) {
         events.push_back(displays.Current(slot) ? 0 : menu);
     }, close);

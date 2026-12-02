@@ -8,6 +8,37 @@ using namespace funrounds::native::detail;
 
 namespace {
 
+bool HudLifetimes() {
+    constexpr HudConnection connection{4, 10, 1, 0x10005};
+    constexpr HudLayout gameplay{HudId{1}, HudOwnerId{1}, connection, 101, 2, 12, 120};
+    constexpr HudLayout menu{HudId{2}, HudOwnerId{2}, connection, 0, 0, 13, 121, false, HudLifetime::Connection};
+    for (const auto reason : {HudCloseReason::Death, HudCloseReason::TeamChange, HudCloseReason::PawnChange}) {
+        if (!gameplay.ClosesOnSlotEvent(4, reason) || menu.ClosesOnSlotEvent(4, reason)) return false;
+    }
+    for (const auto reason : {HudCloseReason::Disconnect, HudCloseReason::MapEnd}) {
+        if (!gameplay.ClosesOnSlotEvent(4, reason) || !menu.ClosesOnSlotEvent(4, reason) ||
+            menu.ClosesOnSlotEvent(5, reason)) return false;
+    }
+
+    auto current = connection;
+    int team = 2, pawn = 101;
+    bool entityExists = true;
+    const auto expired = [&](const HudLayout& hud) {
+        return hud.Expired(current, [&] { return team; }, [&] { return pawn; }, [&] { return entityExists; });
+    };
+    pawn = -1; // Dead without a pawn, then respawned / took over a bot.
+    if (expired(gameplay) != HudCloseReason::PawnChange || expired(menu)) return false;
+    pawn = 102;
+    if (expired(gameplay) != HudCloseReason::PawnChange || expired(menu)) return false;
+    team = 3;
+    if (expired(gameplay) != HudCloseReason::TeamChange || expired(menu)) return false;
+    entityExists = false;
+    if (expired(menu) != HudCloseReason::EntityRemoved) return false;
+    entityExists = true;
+    ++current.session;
+    return expired(menu) == HudCloseReason::Disconnect;
+}
+
 bool ReentrantUnregister(bool explicitClose) {
     HudLeases leases;
     HudOwners<void (*)(), void (*)()> owners;
@@ -168,4 +199,5 @@ int main() {
     if (!CreateWithReentrantChange()) return 9;
     if (!DetachFailureAndRollback()) return 10;
     if (!DetachTransmitAfterEntityFailure()) return 11;
+    if (!HudLifetimes()) return 12;
 }

@@ -13,28 +13,84 @@ namespace {
 
 constexpr auto kLayout = "panorama/layout/custom_game/imomoe_ui/menu.vxml_c";
 constexpr auto kStyle = "panorama/styles/custom_game/imomoe_ui/menu.vcss_c";
-
 using s2sdk::MenuCancelReason;
 using s2sdk::MenuItemStyle;
 
+struct FooterToggle {
+    plg::string label;
+    bool checked;
+    CustomHudMenuToggleCallback onToggle;
+    std::uint64_t revision;
+};
+
+struct MenuHudBackend {
+    MenuHudMode mode;
+    const char* name;
+    bool registered{};
+};
+
 MenuHudDisplays g_displays;
+std::map<std::uint32_t, FooterToggle> g_toggles;
+std::uint64_t g_toggleRevision{};
 std::uint64_t g_owner{};
-bool g_registered{};
+std::array g_backends{
+    MenuHudBackend{MenuHudMode::Interactive, kMenuHudType},
+    MenuHudBackend{MenuHudMode::Passive, kMenuHudPassiveType},
+};
 bool g_stopping{};
 
+std::optional<MenuHudMode> SessionMode(int slot, std::uint32_t menu) {
+    const auto mode = MenuHudSessionMode(slot, menu, s2sdk::GetClientMenu, s2sdk::GetMenuType, s2sdk::GetDefaultMenuType);
+    if (mode && std::ranges::any_of(g_backends, [&](const auto& backend) {
+            return backend.registered && backend.mode == *mode;
+        })) return mode;
+    return std::nullopt;
+}
+
 bool OwnsSession(int slot, std::uint32_t menu) {
-    return MenuHudOwnsSession(slot, menu, s2sdk::GetClientMenu, s2sdk::GetMenuType, s2sdk::GetDefaultMenuType);
+    return SessionMode(slot, menu).has_value();
 }
 
 void Cancel(int slot, std::uint32_t menu, MenuCancelReason reason) {
     if (OwnsSession(slot, menu)) s2sdk::CancelClientMenu(slot, reason);
 }
 
-void CloseMenu(std::uint32_t menu, int slot) {
-    if (const auto hud = g_displays.Take(slot, menu)) HudClose(hud);
+void ClearUnusedToggle(std::uint32_t menu) {
+    if (g_toggles.contains(menu) && !g_displays.HasMenu(menu)) g_toggles.erase(menu);
 }
 
-bool Render(std::uint64_t hud, std::uint32_t menu, int slot, MenuHudPage& page) {
+void CloseMenu(std::uint32_t menu, int slot) {
+    const auto hud = g_displays.Take(slot, menu);
+    ClearUnusedToggle(menu);
+    if (hud) HudClose(hud);
+}
+
+bool RenderControls(std::uint64_t hud, std::uint32_t menu, MenuHudPage& page,
+                    MenuHudMode mode, bool captured, bool zh) {
+    const auto closeAction = page.CloseAction(mode);
+    const auto closeText = closeAction == MenuHudAction::Back ? (zh ? "返回" : "Back") :
+                           closeAction == MenuHudAction::Release ? (zh ? "收起鼠标" : "Release") :
+                           (zh ? "关闭" : "Close");
+    const auto toggle = g_toggles.find(menu);
+    const bool showToggle = captured && toggle != g_toggles.end();
+    page.footerRevision = 0;
+    if (!HudSetText(hud, "CloseText", "close", closeText) ||
+        !HudSetClass(hud, "MenuRoot", "passive", !captured) ||
+        (!captured && !HudSetText(hud, "PassiveHint", "passive_hint", zh ? "输入 !vote 捕获鼠标投票" : "Type !vote to vote")) ||
+        !HudSetClass(hud, "PassiveHint", "hidden", captured) ||
+        !HudSetClass(hud, "Previous", "hidden", !captured || !page.previous) ||
+        !HudSetClass(hud, "Next", "hidden", !captured || !page.next) ||
+        !HudSetClass(hud, "Close", "hidden", !captured || !closeAction) ||
+        (showToggle && (!HudSetText(hud, "FooterToggleText", "footer_toggle", toggle->second.label) ||
+                        !HudSetClass(hud, "FooterToggle", "checked", toggle->second.checked))) ||
+        !HudSetClass(hud, "FooterToggle", "hidden", !showToggle)) {
+        return false;
+    }
+    if (showToggle) page.footerRevision = toggle->second.revision;
+    return true;
+}
+
+bool Render(std::uint64_t hud, std::uint32_t menu, int slot, MenuHudPage& page, MenuHudMode mode, bool captured) {
     const bool zh = s2sdk::GetClientLanguageCode(slot).starts_with("zh");
     const int pagination = s2sdk::GetMenuPagination(menu);
     const int number = pagination > 0 ? page.offset / pagination + 1 : 1;
@@ -43,8 +99,7 @@ bool Render(std::uint64_t hud, std::uint32_t menu, int slot, MenuHudPage& page) 
     if (!HudSetText(hud, "Title", "title", s2sdk::GetMenuTitle(menu)) ||
         !HudSetText(hud, "Subtitle", "subtitle", plg::string(std::format("{} / {}", number, pages))) ||
         !HudSetText(hud, "PreviousText", "previous", zh ? "上一页" : "Previous") ||
-        !HudSetText(hud, "NextText", "next", zh ? "下一页" : "Next") ||
-        !HudSetText(hud, "CloseText", "close", page.back ? (zh ? "返回" : "Back") : (zh ? "关闭" : "Close"))) {
+        !HudSetText(hud, "NextText", "next", zh ? "下一页" : "Next")) {
         return false;
     }
 
@@ -76,10 +131,8 @@ bool Render(std::uint64_t hud, std::uint32_t menu, int slot, MenuHudPage& page) 
             return false;
         }
     }
-    return HudSetClass(hud, "Previous", "hidden", !page.previous) &&
-           HudSetClass(hud, "Next", "hidden", !page.next) &&
-           HudSetClass(hud, "Close", "hidden", !(page.exit || page.back)) &&
-           TryCaptureMenuHud(hud) &&
+    return RenderControls(hud, menu, page, mode, captured, zh) &&
+           SetCaptureForHud(hud, captured, false) &&
            HudSetClass(hud, "MenuRoot", "hidden", false);
 }
 
@@ -87,14 +140,26 @@ void DisplayMenu(std::uint32_t menu, int slot);
 
 void Clicked(std::uint64_t hud, int slot, const plg::string& button) {
     const auto* display = g_displays.Current(slot);
-    if (!display || display->hud != hud) return;
+    if (!display || display->hud != hud || !display->captured) return;
     const auto menu = display->menu;
     if (!OwnsSession(slot, menu)) {
         CloseMenu(menu, slot);
         return;
     }
     if (display->page.offset != s2sdk::GetClientMenuOffset(slot)) return;
-    const auto selection = display->page.Resolve(std::string_view(button.data(), button.size()));
+    if (button == "FooterToggle") {
+        if (const auto toggle = g_toggles.find(menu);
+            toggle != g_toggles.end() && display->page.footerRevision == toggle->second.revision) {
+            const auto onToggle = toggle->second.onToggle;
+            try {
+                onToggle(slot, menu);
+            } catch (...) {
+                s2sdk::PrintToServer("[Imomoe NativeBase] custom_hud footer toggle callback threw");
+            }
+        }
+        return;
+    }
+    const auto selection = display->page.Resolve(std::string_view(button.data(), button.size()), display->mode);
     if (!selection) return;
     switch (selection->action) {
     case MenuHudAction::Item: {
@@ -119,6 +184,9 @@ void Clicked(std::uint64_t hud, int slot, const plg::string& button) {
     case MenuHudAction::Back:
         Cancel(slot, menu, MenuCancelReason::ExitBack);
         break;
+    case MenuHudAction::Release:
+        SetMenuHudCapture(slot, menu, false);
+        break;
     }
 }
 
@@ -126,6 +194,7 @@ void HudRetired(std::uint64_t hud, int slot, int reason) {
     if (const auto* display = g_displays.Current(slot); display && display->hud == hud) {
         const auto menu = display->menu;
         g_displays.Take(slot, menu);
+        ClearUnusedToggle(menu);
         Cancel(slot, menu, static_cast<HudCloseReason>(reason) == HudCloseReason::Replaced
             ? MenuCancelReason::Interrupted : MenuCancelReason::Destroyed);
     }
@@ -133,7 +202,8 @@ void HudRetired(std::uint64_t hud, int slot, int reason) {
 
 void DisplayMenu(std::uint32_t menu, int slot) {
     // Start or Select handlers can replace the display or change its type.
-    if (!OwnsSession(slot, menu)) {
+    const auto mode = SessionMode(slot, menu);
+    if (!mode) {
         CloseMenu(menu, slot);
         return;
     }
@@ -153,7 +223,11 @@ void DisplayMenu(std::uint32_t menu, int slot) {
         return;
     }
 
-    g_displays.ShowPage(slot, menu, *page, [&] {
+    const auto* previous = g_displays.Current(slot);
+    const auto previousMenu = previous ? previous->menu : menu;
+    const bool captured = previous && previous->menu == menu && previous->mode == *mode ?
+                          previous->captured : *mode == MenuHudMode::Interactive;
+    g_displays.ShowPage(slot, menu, *page, *mode, captured, [&] {
         // Verify both server-mounted resources before opening a HUD. The consumer
         // is responsible for confirming client availability before choosing this type.
         failure = "compiled menu layout or stylesheet is not mounted on the server";
@@ -161,12 +235,15 @@ void DisplayMenu(std::uint32_t menu, int slot) {
             s2sdk::ReadFileVPK(kStyle, "GAME").empty()) return std::uint64_t{};
         failure = "could not open a private HUD entity";
         if (!g_owner) g_owner = HudRegisterOwner(Clicked, HudRetired);
-        return g_owner ? HudOpen(g_owner, slot, kLayout) : 0;
+        return g_owner ? OpenMenuHud(g_owner, slot, kLayout) : 0;
     }, [&](auto hud, auto& rendered) {
         failure = "could not write the page or acquire input capture";
-        return !g_stopping && OwnsSession(slot, menu) &&
-               s2sdk::GetClientMenuOffset(slot) == offset && Render(hud, menu, slot, rendered);
-    }, HudClose, fallback);
+        return !g_stopping && SessionMode(slot, menu) == mode &&
+               s2sdk::GetClientMenuOffset(slot) == offset && Render(hud, menu, slot, rendered, *mode, captured);
+    }, [=](auto hud) {
+        if (previousMenu != menu) ClearUnusedToggle(previousMenu);
+        HudClose(hud);
+    }, fallback);
 }
 
 } // namespace
@@ -174,7 +251,12 @@ void DisplayMenu(std::uint32_t menu, int slot) {
 void ReapLostCustomHudMenus() {
     // S2SDK resolves the close callback from the current menu type, so a type
     // change can bypass ours. Retire only our layout without modifying SDK state.
-    g_displays.ReapLost(OwnsSession, HudClose);
+    g_displays.ReapLost(OwnsSession, [](int, const MenuHudDisplays::Display& display) {
+        ClearUnusedToggle(display.menu);
+        HudClose(display.hud);
+    });
+    // Destroying a configured menu that has never displayed emits no close callback.
+    std::erase_if(g_toggles, [](const auto& entry) { return !s2sdk::IsValidMenu(entry.first); });
 }
 
 bool RefreshMenuHud(int slot, std::uint32_t menu) {
@@ -187,20 +269,52 @@ bool RefreshMenuHud(int slot, std::uint32_t menu) {
     return updated && updated->menu == menu && updated->revision > previous;
 }
 
+bool SetMenuHudCapture(int slot, std::uint32_t menu, bool captured) {
+    auto* display = g_displays.Current(slot);
+    if (!display || display->menu != menu || !OwnsSession(slot, menu)) return false;
+    const auto hud = display->hud;
+    const bool previous = display->captured;
+    // Replacing capture can run another owner's close callback synchronously.
+    display->captured = captured;
+    if (!SetCaptureForHud(hud, captured, true)) {
+        display->captured = previous;
+        return false;
+    }
+    display = g_displays.Current(slot);
+    if (!display || display->hud != hud || display->captured != captured || !OwnsSession(slot, menu)) return false;
+    return RenderControls(hud, menu, display->page, display->mode, captured,
+                          s2sdk::GetClientLanguageCode(slot).starts_with("zh"));
+}
+
+bool SetMenuHudToggle(std::uint32_t menu, const plg::string& label, bool checked, CustomHudMenuToggleCallback onToggle) {
+    if (g_stopping || !s2sdk::IsValidMenu(menu)) return false;
+    if (label.empty() || !onToggle) {
+        g_toggles.erase(menu);
+        return true;
+    }
+    if (label.find('\0') != plg::string::npos) return false;
+    g_toggles.insert_or_assign(menu, FooterToggle{label, checked, onToggle, ++g_toggleRevision});
+    return true;
+}
+
 void StartCustomHudMenu() {
     g_stopping = false;
-    g_registered = s2sdk::RegisterMenuType(kMenuHudType, DisplayMenu, CloseMenu, nullptr);
-    if (g_registered) s2sdk::PrintToServer("[Imomoe NativeBase] Registered custom_hud menu backend");
+    for (auto& backend : g_backends) {
+        backend.registered = s2sdk::RegisterMenuType(backend.name, DisplayMenu, CloseMenu, nullptr);
+        if (backend.registered) s2sdk::PrintToServer(plg::string(std::format(
+            "[Imomoe NativeBase] Registered {} menu backend", backend.name)));
+    }
 }
 
 void ShutdownCustomHudMenu() {
     g_stopping = true;
+    g_toggles.clear();
     g_displays.Shutdown([](int slot, std::uint32_t menu) {
         Cancel(slot, menu, MenuCancelReason::Destroyed);
     }, HudClose);
-    if (g_registered) {
-        s2sdk::UnregisterMenuType(kMenuHudType);
-        g_registered = false;
+    for (auto& backend : g_backends) {
+        if (backend.registered) s2sdk::UnregisterMenuType(backend.name);
+        backend.registered = false;
     }
     if (g_owner) HudUnregisterOwner(g_owner);
     g_owner = 0;

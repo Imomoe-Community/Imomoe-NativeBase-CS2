@@ -1,6 +1,6 @@
 {
   "$schema": "https://raw.githubusercontent.com/untrustedmodders/plugify/refs/tags/v3.1.0/schemas/plugin.schema.json",
-  "version": "0.6.1",
+  "version": "0.7.0",
   "name": "imomoe_native_base",
   "description": "Shared Source 2 engine bridges for Imomoe plugins",
   "author": "Mai Ooizumi",
@@ -173,10 +173,35 @@
       "name": "RefreshCustomHudMenu",
       "funcName": "RefreshCustomHudMenu",
       "group": "CustomHud",
-      "description": "On the game thread, redraw the current custom_hud display after changing SDK items in place. Preserves the SDK session's page, navigation history, and timeout. Returns false if the slot does not have this displayed menu or the redraw failed.",
+      "description": "On the game thread, redraw the current custom_hud or custom_hud_passive display in place after changing SDK items or the footer toggle. Preserves the SDK session's page, navigation history, timeout and capture state. Returns false if the slot does not have this displayed menu or the redraw failed.",
       "paramTypes": [
         { "name": "slot", "type": "int32" },
         { "name": "menuId", "type": "uint32" }
+      ],
+      "retType": { "type": "bool" }
+    },
+    {
+      "name": "SetCustomHudMenuCapture",
+      "funcName": "SetCustomHudMenuCapture",
+      "group": "CustomHud",
+      "description": "On the game thread, change capture on the slot's current custom_hud or custom_hud_passive menu without replacing its HUD. Enabling replaces any other NativeBase capture holder; releasing leaves the menu visible. Returns false if the display does not match or could not be updated.",
+      "paramTypes": [
+        { "name": "slot", "type": "int32" },
+        { "name": "menuId", "type": "uint32" },
+        { "name": "captured", "type": "bool" }
+      ],
+      "retType": { "type": "bool" }
+    },
+    {
+      "name": "SetCustomHudMenuToggle",
+      "funcName": "SetCustomHudMenuToggle",
+      "group": "CustomHud",
+      "description": "On the game thread, configure the optional footer toggle for a valid S2SDK menu handle. An empty label or null callback clears it. Set before display or follow with RefreshCustomHudMenu for each displayed slot. The last display closing clears the configuration. Clear or destroy the menu before releasing callback state.",
+      "paramTypes": [
+        { "name": "menuId", "type": "uint32" },
+        { "name": "label", "type": "string" },
+        { "name": "checked", "type": "bool" },
+        { "name": "onToggle", "type": "function", "prototype": "CustomHudMenuToggleCallback", "ref": false }
       ],
       "retType": { "type": "bool" }
     },
@@ -1296,6 +1321,16 @@
       "retType": {
         "type": "void"
       }
+    },
+    {
+      "name": "CustomHudMenuToggleCallback",
+      "funcName": "CustomHudMenuToggleCallback",
+      "description": "Game-thread activation of the captured menu's footer toggle.",
+      "paramTypes": [
+        { "name": "slot", "type": "int32" },
+        { "name": "menuId", "type": "uint32" }
+      ],
+      "retType": { "type": "void" }
     },
     {
       "name": "NativeWeaponCommandCallback",

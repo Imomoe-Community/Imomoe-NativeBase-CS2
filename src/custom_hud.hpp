@@ -8,6 +8,8 @@
 #include <plg/string.hpp>
 #include <plugin_export.h>
 
+using CustomHudMenuToggleCallback = void (*)(std::int32_t slot, std::uint32_t menuId);
+
 extern "C" PLUGIN_API std::uint64_t HudRegisterOwner(
     void (*onClick)(std::uint64_t, std::int32_t, const plg::string&),
     void (*onClosed)(std::uint64_t, std::int32_t, std::int32_t));
@@ -26,7 +28,10 @@ bool ShutdownCustomHud();
 void StartCustomHudMenu();
 void ShutdownCustomHudMenu();
 void ReapLostCustomHudMenus();
+std::uint64_t OpenMenuHud(std::uint64_t owner, int slot, const plg::string& resource);
+bool SetCaptureForHud(std::uint64_t id, bool enabled, bool replace);
 bool RefreshMenuHud(int slot, std::uint32_t menu);
-bool TryCaptureMenuHud(std::uint64_t id);
+bool SetMenuHudCapture(int slot, std::uint32_t menu, bool captured);
+bool SetMenuHudToggle(std::uint32_t menu, const plg::string& label, bool checked, CustomHudMenuToggleCallback onToggle);
 
 } // namespace funrounds::native::detail

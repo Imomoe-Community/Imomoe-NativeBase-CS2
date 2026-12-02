@@ -18,7 +18,7 @@
 
 ### Overview
 
-`imomoe_native_base` is the shared native C++23 [Plugify](https://github.com/untrustedmodders/plugify) provider used by FunRounds and Imomoe Admin. It owns the existing engine hooks and gamedata ([imomoe-native-base.jsonc](gamedata/imomoe-native-base.jsonc)). FunRounds keeps its gameplay and configuration in Rust; Imomoe Admin can call `GetClientUserID(slot)` without FunRounds. The return value is the current engine userid, or `-1` for an invalid or disconnected slot.
+`imomoe_native_base` 0.7.0 is the shared native C++23 [Plugify](https://github.com/untrustedmodders/plugify) provider used by FunRounds and Imomoe Admin. It owns the existing engine hooks and gamedata ([imomoe-native-base.jsonc](gamedata/imomoe-native-base.jsonc)). FunRounds keeps its gameplay and configuration in Rust; Imomoe Admin can call `GetClientUserID(slot)` without FunRounds. The return value is the current engine userid, or `-1` for an invalid or disconnected slot.
 
 ---
 
@@ -44,11 +44,24 @@ Enable `HudSetCapture` when the layout needs the mouse. Disabling capture leaves
 
 #### S2SDK mouse menus
 
-Mount the template's `panorama/layout/custom_game/imomoe_ui/menu.vxml_c` and `panorama/styles/custom_game/imomoe_ui/menu.vcss_c` on the server and on clients using mouse menus. The server can only verify its own mount. Choose the S2SDK `custom_hud` type once the client's mount is confirmed; otherwise use the digit menu.
+Mount the template's `panorama/layout/custom_game/imomoe_ui/menu.vxml_c` and `panorama/styles/custom_game/imomoe_ui/menu.vcss_c` on the server and on clients using mouse menus. The server can only verify its own mount. Use the digit menu if the client's mount is unconfirmed.
 
-Use S2SDK to manage the title, items, pagination and session callbacks, with at most eight rows per page. Stay-open clicks and `RefreshCustomHudMenu(slot, menuId)` redraw the same menu and page in place, retaining the HUD and input capture without recentering the mouse cursor. Page turns and menu changes open a new HUD generation so late clicks from the previous view are rejected. Keep the actions of retained buttons stable during a same-page refresh.
+- Use `custom_hud` for a menu that starts with mouse capture, such as an admin picker.
+- Use `custom_hud_passive` for an overlay that leaves the mouse alone, such as a vote. In the consumer's `!vote` handler, call `SetCustomHudMenuCapture(slot, menuId, true)` to capture in place. The **Release** button returns the vote to passive mode; **Back** still goes back, and selecting an item follows the SDK's close-on-select setting.
 
-Call `RefreshCustomHudMenu` on the game thread to preserve the page offset, navigation history, and timeout. On display failure the backend leaves other HUDs' capture alone, retires its own layout, and ends the S2SDK session with `Interrupted`. Check `GetClientMenu` after `DisplayMenu` and open the consumer's digit menu if the display failed. Call `DestroyMenu` for consumer-owned handles before unloading.
+Both menu types survive death, respawn, team changes and bot takeover while the connection and S2SDK session remain active. Gameplay layouts opened through `HudOpen` still close on death, team change or pawn replacement. An uncaptured menu does not compete for the capture lease. Explicit capture replaces the previous holder; if that holder was a captured mouse menu, its SDK session ends with `Interrupted`. S2SDK still has one active menu session per slot.
+
+Use S2SDK to manage the title, items, pagination (up to eight rows per page) and session callbacks. Stay-open clicks and `RefreshCustomHudMenu(slot, menuId)` redraw the same menu and page in place, retaining the page, navigation history, timeout and capture state without recentering the cursor. Page turns and menu changes open a new HUD generation to reject late clicks. Keep the actions of retained buttons stable during a same-page refresh. Opening a captured menu does not take another HUD's lease; if display fails, the backend ends its session with `Interrupted`. Check `GetClientMenu` after `DisplayMenu` before falling back to a digit menu.
+
+For a checkbox above the navigation buttons, call `SetCustomHudMenuToggle(menuId, label, checked, onToggle)` on the game thread before displaying each menu or submenu that needs it. The callback receives `(slot, menuId)`. To change the checkbox while open, set its new state and call `RefreshCustomHudMenu` for each open slot. An empty label or null callback clears it. The configuration is shared by displays of the same menu ID and cleared when the last display ends. Clear it or destroy the consumer-owned menu before unloading its callback.
+
+The 0.7.0 `menu.xml` template contract:
+
+- `MenuRoot` gets class `passive` while uncaptured; `Previous`, `Next` and `Close` are hidden.
+- `PassiveHint` uses dialog variable `passive_hint` and class `hidden`; it shows “Type !vote to vote” while uncaptured.
+- `FooterToggle` is a button above navigation with classes `checked` and `hidden`. Its label panel `FooterToggleText` uses dialog variable `footer_toggle`. The checkbox is visible only when configured and captured.
+
+Older compiled layouts still render existing menu rows and navigation. Mount an updated template to show the hint and checkbox.
 
 ### Building & CI Outputs
 

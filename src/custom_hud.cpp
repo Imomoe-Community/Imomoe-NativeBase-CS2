@@ -48,6 +48,7 @@ std::map<int, std::uint64_t> g_sessions;
 std::uint64_t g_generation{};
 std::uint64_t g_map{1};
 std::optional<int> g_closingSlot;
+std::optional<int> g_closingLifeSlot;
 bool g_mapClosing{};
 bool g_stopping{};
 std::thread::id g_gameThread;
@@ -82,8 +83,9 @@ std::uint64_t NextGeneration() {
     return g_generation;
 }
 
-std::optional<HudConnection> Connection(int slot) {
+std::optional<HudConnection> Connection(int slot, HudLifetime lifetime = HudLifetime::Connection) {
     if (g_stopping || g_mapClosing || g_closingSlot == slot || slot < 0 || slot >= s2sdk::GetMaxClients() ||
+        (lifetime == HudLifetime::Life && g_closingLifeSlot == slot) ||
         !s2sdk::IsClientInGame(slot)) return std::nullopt;
     const auto handle = s2sdk::PlayerSlotToEntHandle(slot);
     if (!EntityFromHandle(handle)) return std::nullopt;
@@ -94,11 +96,10 @@ std::optional<HudConnection> Connection(int slot) {
 
 std::optional<HudCloseReason> Expired(const HudLayout& hud) {
     const int slot = hud.connection.slot;
-    if (Connection(slot) != hud.connection) return HudCloseReason::Disconnect;
-    if (static_cast<int>(s2sdk::GetClientTeam(slot)) != hud.team) return HudCloseReason::TeamChange;
-    if (HandleFromEntity(s2sdk::GetClientPawn(slot)) != hud.pawn) return HudCloseReason::PawnChange;
-    if (!EntityFromHandle(hud.entity)) return HudCloseReason::EntityRemoved;
-    return std::nullopt;
+    return hud.Expired(Connection(slot, hud.lifetime),
+        [slot] { return static_cast<int>(s2sdk::GetClientTeam(slot)); },
+        [slot] { return HandleFromEntity(s2sdk::GetClientPawn(slot)); },
+        [&] { return EntityFromHandle(hud.entity) != nullptr; });
 }
 
 void Publish(std::int32_t entity, int slot) {
@@ -162,12 +163,14 @@ void Close(HudId id, HudCloseReason reason) {
 }
 
 void CloseSlot(int slot, HudCloseReason reason) {
-    const auto previous = g_closingSlot;
-    g_closingSlot = slot;
-    while (const auto id = g_layouts.First([slot](const auto& hud) { return hud.connection.slot == slot; })) {
+    // A gameplay owner's close callback can still use a connection-scoped menu.
+    auto& closingSlot = IsHudLifeEvent(reason) ? g_closingLifeSlot : g_closingSlot;
+    const auto previous = closingSlot;
+    closingSlot = slot;
+    while (const auto id = g_layouts.First([=](const auto& hud) { return hud.ClosesOnSlotEvent(slot, reason); })) {
         Close(*id, reason);
     }
-    g_closingSlot = previous;
+    closingSlot = previous;
 }
 
 void CloseAll(HudCloseReason reason) {
@@ -396,7 +399,6 @@ bool EnsureBridge() {
     s2sdk::OnClientSessionStart_Register2(ClientSessionStarted, 100);
     s2sdk::OnMapStart_Register2(MapStarted, 100);
     s2sdk::OnEntityDeleted_Register(EntityDeleted);
-    s2sdk::OnGameFrame_Register(ReapExpired);
     g_listening = true;
     return true;
 }
@@ -411,7 +413,42 @@ HudLayout* UsableHud(HudId id) {
     return hud && !Expired(*hud) ? hud : nullptr;
 }
 
+std::uint64_t OpenHud(std::uint64_t owner, int slot, const plg::string& resource, HudLifetime lifetime) {
+    if (!OnGameThread() || !resource.ends_with(".vxml_c") || !IsString(resource)) return 0;
+    const auto ownerId = HudOwnerId{owner};
+    const auto connection = Connection(slot, lifetime);
+    if (!connection) return 0;
+
+    const auto prepared = g_owners.CreateBoundEntity(ownerId, *connection, []() -> std::optional<std::int32_t> {
+        const auto entity = s2sdk::CreateEntityByName("custom_hud_layout");
+        return EntityFromHandle(entity) ? std::optional{entity} : std::nullopt;
+    }, [slot, lifetime] { return Connection(slot, lifetime); }, [](auto entity) { s2sdk::RemoveEntity(entity); });
+    if (!prepared) return 0;
+    const auto entity = *prepared;
+    const auto wire = static_cast<std::uint32_t>(CEntityHandle(entity).ToPackedInt());
+    const auto id = HudId{NextGeneration()};
+    HudLayout layout{id, ownerId, *connection, 0, 0, entity, wire, false, lifetime};
+    if (lifetime == HudLifetime::Life) {
+        layout.pawn = HandleFromEntity(s2sdk::GetClientPawn(slot));
+        layout.team = static_cast<int>(s2sdk::GetClientTeam(slot));
+    }
+    if (wire >= kInvalidWire || !g_layouts.Add(layout)) {
+        s2sdk::RemoveEntity(entity);
+        return 0;
+    }
+    {
+        const std::lock_guard lock(g_transmitMutex);
+        g_recipients.emplace(entity, -1);
+    }
+    s2sdk::DispatchSpawn2(entity, {"layout"}, {resource});
+    return g_layouts.Find(id) ? static_cast<std::uint64_t>(id) : 0;
+}
+
 } // namespace
+
+std::uint64_t OpenMenuHud(std::uint64_t owner, int slot, const plg::string& resource) {
+    return OpenHud(owner, slot, resource, HudLifetime::Connection);
+}
 
 void StartCustomHud() {
     g_gameThread = std::this_thread::get_id();
@@ -422,10 +459,12 @@ void StartCustomHud() {
     ++g_map;
     g_sessions.clear();
     StartCustomHudMenu();
+    s2sdk::OnGameFrame_Register(ReapExpired);
 }
 
 bool ShutdownCustomHud() {
     g_stopping = true;
+    s2sdk::OnGameFrame_Unregister(ReapExpired);
     ShutdownCustomHudMenu();
     CloseAll(HudCloseReason::ProviderUnload);
     g_owners.Clear();
@@ -435,7 +474,6 @@ bool ShutdownCustomHud() {
         s2sdk::OnClientSessionStart_Unregister(ClientSessionStarted);
         s2sdk::OnMapStart_Unregister(MapStarted);
         s2sdk::OnEntityDeleted_Unregister(EntityDeleted);
-        s2sdk::OnGameFrame_Unregister(ReapExpired);
         g_listening = false;
     }
     const bool hooksClean = DetachHooks();
@@ -459,30 +497,7 @@ extern "C" PLUGIN_API void HudUnregisterOwner(std::uint64_t owner) {
 }
 
 extern "C" PLUGIN_API std::uint64_t HudOpen(std::uint64_t owner, std::int32_t slot, const plg::string& resource) {
-    if (!OnGameThread() || !resource.ends_with(".vxml_c") || !IsString(resource)) return 0;
-    const auto ownerId = HudOwnerId{owner};
-    const auto connection = Connection(slot);
-    if (!connection) return 0;
-
-    const auto prepared = g_owners.CreateBoundEntity(ownerId, *connection, []() -> std::optional<std::int32_t> {
-        const auto entity = s2sdk::CreateEntityByName("custom_hud_layout");
-        return EntityFromHandle(entity) ? std::optional{entity} : std::nullopt;
-    }, [slot] { return Connection(slot); }, [](auto entity) { s2sdk::RemoveEntity(entity); });
-    if (!prepared) return 0;
-    const auto entity = *prepared;
-    const auto wire = static_cast<std::uint32_t>(CEntityHandle(entity).ToPackedInt());
-    const auto id = HudId{NextGeneration()};
-    if (wire >= kInvalidWire || !g_layouts.Add({id, ownerId, *connection, HandleFromEntity(s2sdk::GetClientPawn(slot)),
-                    static_cast<int>(s2sdk::GetClientTeam(slot)), entity, wire})) {
-        s2sdk::RemoveEntity(entity);
-        return 0;
-    }
-    {
-        const std::lock_guard lock(g_transmitMutex);
-        g_recipients.emplace(entity, -1);
-    }
-    s2sdk::DispatchSpawn2(entity, {"layout"}, {resource});
-    return g_layouts.Find(id) ? static_cast<std::uint64_t>(id) : 0;
+    return OpenHud(owner, slot, resource, HudLifetime::Life);
 }
 
 extern "C" PLUGIN_API void HudClose(std::uint64_t hud) {
@@ -510,9 +525,7 @@ extern "C" PLUGIN_API bool HudSetText(std::uint64_t id, const plg::string& panel
     return true;
 }
 
-namespace {
-
-bool SetCaptureForHud(std::uint64_t id, bool enabled, bool replace) {
+bool funrounds::native::detail::SetCaptureForHud(std::uint64_t id, bool enabled, bool replace) {
     auto* hud = UsableHud(HudId{id});
     if (!hud) return false;
     if (hud->captured == enabled) return true;
@@ -531,16 +544,19 @@ bool SetCaptureForHud(std::uint64_t id, bool enabled, bool replace) {
     return true;
 }
 
-} // namespace
-
 extern "C" PLUGIN_API bool HudSetCapture(std::uint64_t id, bool enabled) {
     return SetCaptureForHud(id, enabled, true);
 }
 
-bool funrounds::native::detail::TryCaptureMenuHud(std::uint64_t id) {
-    return SetCaptureForHud(id, true, false);
-}
-
 extern "C" PLUGIN_API bool RefreshCustomHudMenu(std::int32_t slot, std::uint32_t menuId) {
     return OnGameThread() && RefreshMenuHud(slot, menuId);
+}
+
+extern "C" PLUGIN_API bool SetCustomHudMenuCapture(std::int32_t slot, std::uint32_t menuId, bool captured) {
+    return OnGameThread() && SetMenuHudCapture(slot, menuId, captured);
+}
+
+extern "C" PLUGIN_API bool SetCustomHudMenuToggle(std::uint32_t menuId, const plg::string& label, bool checked,
+                                                 CustomHudMenuToggleCallback onToggle) {
+    return OnGameThread() && SetMenuHudToggle(menuId, label, checked, onToggle);
 }

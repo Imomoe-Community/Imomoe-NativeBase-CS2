@@ -8,6 +8,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [0.7.0] - 2026-12-02
+
+- **菜单生命周期 / Menu lifetime:** S2SDK 鼠标菜单跨死亡、重生、换队和接管 BOT 保留；`HudOpen` 的玩法 HUD 生命周期不变。 / S2SDK mouse menus survive death, respawn, team switches and bot takeover. The gameplay `HudOpen` lifetime is unchanged.
+- **被动投票 / Passive votes:** 新增 `custom_hud_passive` 和 `SetCustomHudMenuCapture`，原位捕获或释放鼠标。模板使用 `MenuRoot.passive` 和 `PassiveHint`。 / Adds `custom_hud_passive` and in-place capture and release via `SetCustomHudMenuCapture`. The template uses `MenuRoot.passive` and `PassiveHint`.
+- **页脚复选框 / Footer checkbox:** 新增 `SetCustomHudMenuToggle` 和 `CustomHudMenuToggleCallback`，复选框面板为 `FooterToggle`（`checked` 类），文本面板为 `FooterToggleText`。 / Adds `SetCustomHudMenuToggle` and `CustomHudMenuToggleCallback`. The template uses `FooterToggle` (class `checked`) and `FooterToggleText`.
+
 ## [0.6.1] - 2026-12-02
 
 - **鼠标菜单 / Mouse menus:** 同一菜单同一页内，保持打开的点击和 `RefreshCustomHudMenu` 原位重绘，不重置鼠标光标；较短页面会清空并隐藏多余行。翻页或切换菜单会创建新一代 HUD，拒绝旧页面的迟到点击。 / Stay-open clicks and `RefreshCustomHudMenu` redraw the same menu and page in place without resetting the mouse cursor, clearing and hiding any unused rows. Page turns and menu changes open a new HUD generation to reject late clicks from the previous view.

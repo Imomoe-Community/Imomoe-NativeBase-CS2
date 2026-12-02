@@ -15,19 +15,26 @@ namespace funrounds::native::detail {
 
 constexpr int kMenuHudRows = 8;
 constexpr char kMenuHudType[] = "custom_hud";
+constexpr char kMenuHudPassiveType[] = "custom_hud_passive";
+enum class MenuHudMode { Interactive, Passive };
 
 template<class ActiveMenu, class MenuType, class DefaultType>
-bool MenuHudOwnsSession(int slot, std::uint32_t menu, ActiveMenu activeMenu,
-                        MenuType menuType, DefaultType defaultType) {
-    if (activeMenu(slot) != menu) return false;
+std::optional<MenuHudMode> MenuHudSessionMode(int slot, std::uint32_t menu, ActiveMenu activeMenu,
+                                              MenuType menuType, DefaultType defaultType) {
+    if (activeMenu(slot) != menu) return std::nullopt;
     auto type = menuType(menu);
     if (type.empty()) type = defaultType();
     // S2SDK's menu-type registry is case-insensitive.
-    return std::ranges::equal(std::string_view(type.data(), type.size()), std::string_view(kMenuHudType),
-        [](char actual, char expected) { return std::tolower(static_cast<unsigned char>(actual)) == expected; });
+    const auto matches = [&](std::string_view name) {
+        return std::ranges::equal(std::string_view(type.data(), type.size()), name,
+            [](char actual, char expected) { return std::tolower(static_cast<unsigned char>(actual)) == expected; });
+    };
+    if (matches(kMenuHudType)) return MenuHudMode::Interactive;
+    if (matches(kMenuHudPassiveType)) return MenuHudMode::Passive;
+    return std::nullopt;
 }
 
-enum class MenuHudAction { Item, Previous, Next, Exit, Back };
+enum class MenuHudAction { Item, Previous, Next, Exit, Back, Release };
 
 struct MenuHudSelection {
     MenuHudAction action;
@@ -43,6 +50,7 @@ struct MenuHudPage {
     bool exit;
     bool back;
     std::array<bool, kMenuHudRows> selectable{};
+    std::uint64_t footerRevision{};
 
     static std::optional<MenuHudPage> Make(int count, int offset, int pagination,
                                             bool previous, bool next, bool exit, bool back) {
@@ -51,11 +59,20 @@ struct MenuHudPage {
         return MenuHudPage{offset, std::min(size, count - offset), previous, next, exit, back};
     }
 
-    std::optional<MenuHudSelection> Resolve(std::string_view button) const {
+    std::optional<MenuHudAction> CloseAction(MenuHudMode mode) const {
+        if (back) return MenuHudAction::Back;
+        if (mode == MenuHudMode::Passive) return MenuHudAction::Release;
+        if (exit) return MenuHudAction::Exit;
+        return std::nullopt;
+    }
+
+    std::optional<MenuHudSelection> Resolve(std::string_view button, MenuHudMode mode) const {
         if (button == "Previous" && previous) return MenuHudSelection{MenuHudAction::Previous};
         if (button == "Next" && next) return MenuHudSelection{MenuHudAction::Next};
-        if (button == "Close" && back) return MenuHudSelection{MenuHudAction::Back};
-        if (button == "Close" && exit) return MenuHudSelection{MenuHudAction::Exit};
+        if (button == "Close") {
+            if (const auto action = CloseAction(mode)) return MenuHudSelection{*action};
+            return std::nullopt;
+        }
         if (button.size() == 5 && button.starts_with("Item")) {
             const int row = button.back() - '1';
             if (row >= 0 && row < rows && selectable[static_cast<std::size_t>(row)]) {
@@ -73,15 +90,22 @@ public:
         std::uint64_t hud;
         MenuHudPage page;
         std::uint64_t revision;
+        MenuHudMode mode;
+        bool captured;
     };
 
-    const Display* Current(int slot) const {
+    Display* Current(int slot) {
         const auto it = displays_.find(slot);
         return it == displays_.end() ? nullptr : &it->second;
     }
 
+    bool HasMenu(std::uint32_t menu) const {
+        return std::ranges::any_of(displays_, [menu](const auto& item) { return item.second.menu == menu; });
+    }
+
     template<class Open, class Render, class Close, class Fallback>
     void ShowPage(int slot, std::uint32_t menu, MenuHudPage page,
+                  MenuHudMode mode, bool captured,
                   Open open, Render render, Close close, Fallback fallback) {
         if (const auto* previous = Current(slot)) {
             const auto hud = previous->hud;
@@ -89,7 +113,7 @@ public:
             auto rendered = page;
             bool updated = false;
             // A click identifies only the HUD and row, not the menu or page.
-            if (previous->menu == menu && previous->page.offset == page.offset) {
+            if (previous->menu == menu && previous->mode == mode && previous->page.offset == page.offset) {
                 try {
                     updated = render(hud, rendered);
                 } catch (...) {
@@ -100,7 +124,7 @@ public:
             if (it != displays_.end()) {
                 if (it->second.revision != revision) return;
                 if (updated) {
-                    it->second = Display{menu, hud, rendered, ++revision_};
+                    it->second = Display{menu, hud, rendered, ++revision_, mode, captured};
                     return;
                 }
                 displays_.erase(it);
@@ -108,7 +132,7 @@ public:
                 if (Current(slot)) return;
             }
         }
-        OpenPage(slot, menu, page, open, render, close, fallback);
+        OpenPage(slot, menu, page, mode, captured, open, render, close, fallback);
     }
 
     std::uint64_t Take(int slot, std::uint32_t menu) {
@@ -126,9 +150,9 @@ public:
                 ++it;
                 continue;
             }
-            const auto hud = it->second.hud;
+            const auto [slot, display] = *it;
             it = displays_.erase(it);
-            close(hud);
+            close(slot, display);
         }
     }
 
@@ -147,12 +171,13 @@ private:
     // listener may open a newer display while allocation dispatches callbacks.
     template<class Open, class Render, class Close, class Fallback>
     void OpenPage(int slot, std::uint32_t menu, MenuHudPage page,
+                  MenuHudMode mode, bool captured,
                   Open open, Render render, Close close, Fallback fallback) {
         std::uint64_t hud{};
         try {
             hud = open();
             if (hud && !Current(slot) && render(hud, page) &&
-                displays_.emplace(slot, Display{menu, hud, page, revision_ + 1}).second) {
+                displays_.emplace(slot, Display{menu, hud, page, revision_ + 1, mode, captured}).second) {
                 ++revision_;
                 return;
             }
