@@ -500,6 +500,17 @@ extern "C" PLUGIN_API std::uint64_t HudOpen(std::uint64_t owner, std::int32_t sl
     return OpenHud(owner, slot, resource, HudLifetime::Life);
 }
 
+extern "C" PLUGIN_API std::uint64_t HudOpenConnection(std::uint64_t owner, std::int32_t slot,
+                                                      const plg::string& resource) {
+    return OpenHud(owner, slot, resource, HudLifetime::Connection);
+}
+
+extern "C" PLUGIN_API bool HasHudCapture(std::int32_t slot) {
+    if (!OnGameThread() || g_stopping || g_mapClosing) return false;
+    const auto connection = Connection(slot);
+    return connection && g_layouts.CaptureFor(*connection).has_value();
+}
+
 extern "C" PLUGIN_API void HudClose(std::uint64_t hud) {
     if (OnGameThread()) Close(HudId{hud}, HudCloseReason::Explicit);
 }
@@ -563,4 +574,16 @@ extern "C" PLUGIN_API bool SetCustomHudMenuToggle(std::uint32_t menuId, const pl
 
 extern "C" PLUGIN_API bool SetCustomHudMenuSubtitle(std::uint32_t menuId, const plg::string& subtitle) {
     return OnGameThread() && SetMenuHudSubtitle(menuId, subtitle);
+}
+
+extern "C" PLUGIN_API bool SetCustomHudMenuTimeout(std::uint32_t menuId, std::int32_t timeoutSeconds) {
+    return OnGameThread() && SetMenuHudTimeout(menuId, timeoutSeconds);
+}
+
+extern "C" PLUGIN_API bool SetCustomHudMenuPassiveHint(std::uint32_t menuId, const plg::string& hint) {
+    return OnGameThread() && SetMenuHudPassiveHint(menuId, hint);
+}
+
+extern "C" PLUGIN_API bool SetCustomHudMenuRootClass(std::uint32_t menuId, const plg::string& className, bool enabled) {
+    return OnGameThread() && SetMenuHudRootClass(menuId, className, enabled);
 }

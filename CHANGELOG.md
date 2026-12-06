@@ -8,6 +8,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [0.7.2] - 2026-12-07
+
+- **全员自定义 HUD / Connection-scoped HUD:** 新增 `HudOpenConnection(owner, slot, layoutResource)`，创建按连接与地图隔离、跨越死亡/重生/换队和接管 BOT 保留的非捕获 HUD 布局，供全员回合信息卡等面板使用。 / Adds `HudOpenConnection(owner, slot, layoutResource)` for uncaptured connection-scoped layouts that survive death, respawn, team switches, and bot takeover.
+- **HUD 捕获探测 / Capture probe:** 新增 `HasHudCapture(slot)` 查询玩家当前是否持有 NativeBase 输入捕获，便于消费插件区分「被其他 HUD 占用」与「后端未就绪」。 / Adds `HasHudCapture(slot)` so consumers can distinguish active capture contention from an unavailable backend.
+- **菜单超时、被动提示与根类 / Menu timeout, passive hint & root classes:** 新增 `SetCustomHudMenuTimeout`（插件声明秒数由 NativeBase 统一驱动 1 Hz 倒计时、交互续期并在到期后以 `MenuCancelReason::Timeout` 取消）、`SetCustomHudMenuPassiveHint` 与 `SetCustomHudMenuRootClass`；`menu.xml` 控制栏将 `#Back` 从 `#Close` 解耦，允许有返回的页面同时提供一键关闭。 / Adds `SetCustomHudMenuTimeout` (provider-driven 1 Hz countdown, interactive renewal, and `MenuCancelReason::Timeout` expiry), `SetCustomHudMenuPassiveHint`, and `SetCustomHudMenuRootClass`, and decouples `#Back` from `#Close` so nested subpages retain a 1-click Close button.
+
 ## [0.7.1] - 2026-12-06
 
 - **菜单副标题 / Menu subtitle:** 新增 `SetCustomHudMenuSubtitle(menuId, subtitle)`，在 `custom_hud` 与 `custom_hud_passive` 菜单页码指示后原位追加可选后缀（如 `1 / 2 · 28s`），不重绘条目、不改变输入捕获状态，并在最后一份显示关闭时自动清理。 / Adds `SetCustomHudMenuSubtitle(menuId, subtitle)` to append an optional suffix after the page indicator in `custom_hud` and `custom_hud_passive` menus, updating active displays in place without redrawing rows or changing capture, and clearing when the last display closes.

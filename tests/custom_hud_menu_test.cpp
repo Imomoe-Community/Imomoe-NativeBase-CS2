@@ -91,7 +91,8 @@ int main() {
         last->Resolve("Item1", mode) || last->Resolve("Item3", mode) || last->Resolve("Next", mode) || first->Resolve("Previous", mode) ||
         first->Resolve("Item01", mode) || first->Resolve("Item0", mode) ||
         first->Resolve("Close", mode) != MenuHudSelection{MenuHudAction::Exit} ||
-        last->Resolve("Close", mode) != MenuHudSelection{MenuHudAction::Back} ||
+        last->Resolve("Back", mode) != MenuHudSelection{MenuHudAction::Back} ||
+        last->Resolve("Close", mode) ||
         MenuHudPage::Make(18, 0, 0, false, false, true, false) ||
         MenuHudPage::Make(18, 0, 9, false, true, true, false)) {
         std::cerr << "HUD rows or navigation do not map to the SDK page\n";
@@ -147,7 +148,10 @@ int main() {
     });
     if (matchingSlots != std::vector<int>{1} ||
         FormatMenuHudSubtitle(1, 3, "") != "1 / 3" ||
-        FormatMenuHudSubtitle(2, 3, "28s") != "2 / 3 \xC2\xB7 28s") {
+        FormatMenuHudSubtitle(2, 3, "28s") != "2 / 3 \xC2\xB7 28s" ||
+        CombineMenuHudSubtitleSuffix("", "20s") != "20s" ||
+        CombineMenuHudSubtitleSuffix("Extra", "") != "Extra" ||
+        CombineMenuHudSubtitleSuffix("Extra", "20s") != "Extra \xC2\xB7 20s") {
         std::cerr << "Subtitle formatting or active menu enumeration mismatched\n";
         return 1;
     }

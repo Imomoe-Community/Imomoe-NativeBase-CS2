@@ -1,6 +1,6 @@
 {
   "$schema": "https://raw.githubusercontent.com/untrustedmodders/plugify/refs/tags/v3.1.0/schemas/plugin.schema.json",
-  "version": "0.7.1",
+  "version": "0.7.2",
   "name": "imomoe_native_base",
   "description": "Shared Source 2 engine bridges for Imomoe plugins",
   "author": "Mai Ooizumi",
@@ -79,6 +79,44 @@
       ],
       "retType": {
         "type": "uint64"
+      }
+    },
+    {
+      "name": "HudOpenConnection",
+      "funcName": "HudOpenConnection",
+      "group": "CustomHud",
+      "description": "Creates a hidden, uncaptured layout for the current connection and map that survives death, respawn, team switches and bot takeover. Pass the mounted compiled addon resource name ending in .vxml_c. Returns an opaque HUD ID or zero.",
+      "paramTypes": [
+        {
+          "name": "owner",
+          "type": "uint64"
+        },
+        {
+          "name": "slot",
+          "type": "int32"
+        },
+        {
+          "name": "layoutResource",
+          "type": "string"
+        }
+      ],
+      "retType": {
+        "type": "uint64"
+      }
+    },
+    {
+      "name": "HasHudCapture",
+      "funcName": "HasHudCapture",
+      "group": "CustomHud",
+      "description": "On the game thread, returns true if the slot currently holds NativeBase input capture on an active custom HUD or menu.",
+      "paramTypes": [
+        {
+          "name": "slot",
+          "type": "int32"
+        }
+      ],
+      "retType": {
+        "type": "bool"
       }
     },
     {
@@ -213,6 +251,40 @@
       "paramTypes": [
         { "name": "menuId", "type": "uint32" },
         { "name": "subtitle", "type": "string" }
+      ],
+      "retType": { "type": "bool" }
+    },
+    {
+      "name": "SetCustomHudMenuTimeout",
+      "funcName": "SetCustomHudMenuTimeout",
+      "group": "CustomHud",
+      "description": "On the game thread, configure or clear (<= 0) an idle timeout in seconds for a valid S2SDK menu handle displayed through custom_hud or custom_hud_passive. Displays a 1 Hz countdown suffix, renews on interactive clicks (item, page turn, footer toggle) rather than RefreshCustomHudMenu, and cancels with MenuCancelReason::Timeout when expired.",
+      "paramTypes": [
+        { "name": "menuId", "type": "uint32" },
+        { "name": "timeoutSeconds", "type": "int32" }
+      ],
+      "retType": { "type": "bool" }
+    },
+    {
+      "name": "SetCustomHudMenuPassiveHint",
+      "funcName": "SetCustomHudMenuPassiveHint",
+      "group": "CustomHud",
+      "description": "On the game thread, set or clear (empty reverts to default) the PassiveHint text shown on uncaptured custom_hud_passive displays for a valid S2SDK menu handle. Updates active uncaptured displays in place and clears when the last display closes.",
+      "paramTypes": [
+        { "name": "menuId", "type": "uint32" },
+        { "name": "hint", "type": "string" }
+      ],
+      "retType": { "type": "bool" }
+    },
+    {
+      "name": "SetCustomHudMenuRootClass",
+      "funcName": "SetCustomHudMenuRootClass",
+      "group": "CustomHud",
+      "description": "On the game thread, enable or disable a custom CSS class (such as pos-center or info-view) on MenuRoot for a valid S2SDK menu handle. Reserved classes ('hidden', 'passive') and invalid names are rejected. Clears when the last display closes.",
+      "paramTypes": [
+        { "name": "menuId", "type": "uint32" },
+        { "name": "className", "type": "string" },
+        { "name": "enabled", "type": "bool" }
       ],
       "retType": { "type": "bool" }
     },

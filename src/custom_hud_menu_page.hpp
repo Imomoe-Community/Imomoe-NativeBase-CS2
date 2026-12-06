@@ -61,7 +61,6 @@ struct MenuHudPage {
     }
 
     std::optional<MenuHudAction> CloseAction(MenuHudMode mode) const {
-        if (back) return MenuHudAction::Back;
         if (mode == MenuHudMode::Passive) return MenuHudAction::Release;
         if (exit) return MenuHudAction::Exit;
         return std::nullopt;
@@ -70,6 +69,7 @@ struct MenuHudPage {
     std::optional<MenuHudSelection> Resolve(std::string_view button, MenuHudMode mode) const {
         if (button == "Previous" && previous) return MenuHudSelection{MenuHudAction::Previous};
         if (button == "Next" && next) return MenuHudSelection{MenuHudAction::Next};
+        if (button == "Back" && back) return MenuHudSelection{MenuHudAction::Back};
         if (button == "Close") {
             if (const auto action = CloseAction(mode)) return MenuHudSelection{*action};
             return std::nullopt;
@@ -83,6 +83,15 @@ struct MenuHudPage {
         return std::nullopt;
     }
 };
+
+inline std::string CombineMenuHudSubtitleSuffix(std::string_view manual, std::string_view countdown) {
+    if (manual.empty()) return std::string(countdown);
+    if (countdown.empty()) return std::string(manual);
+    std::string combined(manual);
+    combined += " \xC2\xB7 ";
+    combined += countdown;
+    return combined;
+}
 
 inline std::string FormatMenuHudSubtitle(int pageNumber, int pageCount, std::string_view suffix) {
     std::string text = std::to_string(pageNumber) + " / " + std::to_string(pageCount);
@@ -117,6 +126,13 @@ public:
     void ForEachMenu(std::uint32_t menu, Fn&& fn) const {
         for (const auto& [slot, display] : displays_) {
             if (display.menu == menu) fn(slot, display);
+        }
+    }
+
+    template<class Fn>
+    void ForEachDisplay(Fn&& fn) const {
+        for (const auto& [slot, display] : displays_) {
+            fn(slot, display);
         }
     }
 

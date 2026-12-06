@@ -157,9 +157,10 @@ void BindSdk() {
     __s2sdk_CancelClientMenu = [](int slot, MenuCancelReason reason) {
         const bool exit = reason == MenuCancelReason::Exit;
         const bool back = reason == MenuCancelReason::ExitBack;
-        Check(exit || back || reason == MenuCancelReason::Interrupted || reason == MenuCancelReason::Destroyed,
+        const bool timeout = reason == MenuCancelReason::Timeout;
+        Check(exit || back || timeout || reason == MenuCancelReason::Interrupted || reason == MenuCancelReason::Destroyed,
               "unexpected SDK menu cancel reason");
-        f.events.emplace_back(exit ? "exit" : back ? "back" : "cancel");
+        f.events.emplace_back(exit ? "exit" : back ? "back" : timeout ? "timeout" : "cancel");
         f.CloseSession(slot);
         if (exit) f.Display(kChat, slot); // The old menu's Cancel handler opens a chat menu.
         return true;
@@ -349,10 +350,16 @@ void PassiveCapture() {
 
     f.voteHasBack = true;
     f.Display(kVote);
-    Check(SetMenuHudCapture(kSlot, kVote, true) && first.text.at({"CloseText", "close"}) == "Back",
-          "Back takes precedence over Release on a captured passive menu");
+    Check(SetMenuHudCapture(kSlot, kVote, true) && !first.classes.at({"Back", "hidden"}) &&
+          first.text.at({"BackText", "back"}) == "Back" && !first.classes.at({"Close", "hidden"}) &&
+          first.text.at({"CloseText", "close"}) == "Release",
+          "captured passive menu with Back must expose separate Back and Release buttons");
     f.events.clear();
     f.click(first.hud, kSlot, "Close");
+    Check(first.menu == kVote && !first.capture && f.events.empty(),
+          "Close on passive menu with Back must still release capture without cancelling");
+    Check(SetMenuHudCapture(kSlot, kVote, true), "vote must capture again for Back click");
+    f.click(first.hud, kSlot, "Back");
     Check(!first.menu && !first.capture && f.events == std::vector<std::string>{"back", "close"},
           "Back must end the SDK session with ExitBack");
     f.voteHasBack = false;
@@ -563,6 +570,83 @@ void SubtitleSuffix() {
     f.CloseSession();
 }
 
+void PassiveHintAndRootClasses() {
+    Check(!SetMenuHudPassiveHint(0, "Hint") && !SetMenuHudPassiveHint(kVote, plg::string("a\0b", 3)) &&
+          SetMenuHudPassiveHint(kVote, "Press !nominate to vote") &&
+          !SetMenuHudRootClass(kParent, "", true) && !SetMenuHudRootClass(kParent, "bad class", true) &&
+          !SetMenuHudRootClass(kParent, "hidden", true) && !SetMenuHudRootClass(kParent, "passive", true) &&
+          SetMenuHudRootClass(kParent, "pos-center", true) && SetMenuHudRootClass(kParent, "info-view", true),
+          "valid menus must accept custom passive hints and root classes while rejecting reserved/invalid inputs");
+
+    f.Display(kVote);
+    Check(first.text.at({"PassiveHint", "passive_hint"}) == "Press !nominate to vote",
+          "uncaptured passive menu must render the custom passive hint");
+    Check(SetMenuHudPassiveHint(kVote, "") && first.text.at({"PassiveHint", "passive_hint"}) == "Type !vote to vote",
+          "clearing passive hint must restore default in place");
+    f.CloseSession();
+
+    f.Display(kParent);
+    Check(first.classes.at({"MenuRoot", "pos-center"}) && first.classes.at({"MenuRoot", "info-view"}),
+          "initial render must apply configured root classes");
+    Check(SetMenuHudRootClass(kParent, "pos-center", false) && !first.classes.at({"MenuRoot", "pos-center"}) &&
+          first.classes.at({"MenuRoot", "info-view"}),
+          "disabling a root class must update active display in place");
+    f.CloseSession();
+    f.Display(kParent);
+    Check(!first.classes.contains({"MenuRoot", "info-view"}) && !first.classes.contains({"MenuRoot", "pos-center"}),
+          "closing the last display must forget root classes");
+    f.CloseSession();
+}
+
+void IdleTimeoutCountdown() {
+    f.closeOnSelect = false;
+    f.selectOpens = 0;
+    f.parentRows = 10;
+    Check(!SetMenuHudTimeout(0, 20) && SetMenuHudTimeout(kParent, 20) && SetMenuHudSubtitle(kParent, "Extra"),
+          "valid menu must accept idle timeout and manual subtitle suffix");
+    f.Display(kParent);
+    const auto hud = first.hud;
+    const auto captures = f.captures;
+    const auto startMs = MenuHudNowMs();
+    Check(first.text.at({"Subtitle", "subtitle"}) == "1 / 2 \xC2\xB7 Extra \xC2\xB7 20s",
+          "initial display must render combined manual subtitle and timeout countdown");
+
+    TickCustomHudMenus(startMs + 1100);
+    Check(first.hud == hud && f.captures == captures &&
+          first.text.at({"Subtitle", "subtitle"}) == "1 / 2 \xC2\xB7 Extra \xC2\xB7 19s",
+          "1 Hz timeout tick must update subtitle in place without recreating HUD");
+
+    Check(RefreshMenuHud(kSlot, kParent) &&
+          first.text.at({"Subtitle", "subtitle"}) == "1 / 2 \xC2\xB7 Extra \xC2\xB7 19s",
+          "RefreshCustomHudMenu must preserve remaining timeout deadline");
+
+    f.click(hud, kSlot, "Next");
+    const auto pagedMs = MenuHudNowMs();
+    Check(first.hud != hud && first.text.at({"Subtitle", "subtitle"}) == "2 / 2 \xC2\xB7 Extra \xC2\xB7 20s",
+          "page navigation must renew the idle timeout");
+
+    TickCustomHudMenus(pagedMs + 1100);
+    Check(first.text.at({"Subtitle", "subtitle"}) == "2 / 2 \xC2\xB7 Extra \xC2\xB7 19s",
+          "countdown must keep ticking after page turn");
+
+    f.click(first.hud, kSlot, "Item1");
+    Check(first.text.at({"Subtitle", "subtitle"}) == "2 / 2 \xC2\xB7 Extra \xC2\xB7 20s",
+          "stay-open item selection must renew the idle timeout");
+
+    f.events.clear();
+    TickCustomHudMenus(MenuHudNowMs() + 25000);
+    Check(!first.menu && !first.hud && !first.capture &&
+          f.events == std::vector<std::string>{"timeout", "close"},
+          "expired idle timeout must cancel the SDK menu with MenuCancelReason::Timeout");
+
+    Check(SetMenuHudTimeout(kParent, 0) && SetMenuHudSubtitle(kParent, ""),
+          "clearing timeout and subtitle must succeed");
+    f.Display(kParent);
+    Check(first.text.at({"Subtitle", "subtitle"}) == "1 / 2",
+          "disabled timeout must leave plain page indicator");
+    f.CloseSession();
+}
+
 int main() {
     try {
         BindSdk();
@@ -575,6 +659,8 @@ int main() {
         Footer();
         SharedFooterRequiresRefresh();
         SubtitleSuffix();
+        PassiveHintAndRootClasses();
+        IdleTimeoutCountdown();
         ShutdownCustomHudMenu();
         Check(f.backends.empty(), "shutdown must unregister both types");
         RegistrationCollision();
