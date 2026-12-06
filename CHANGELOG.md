@@ -8,6 +8,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [0.7.1] - 2026-12-06
+
+- **菜单副标题 / Menu subtitle:** 新增 `SetCustomHudMenuSubtitle(menuId, subtitle)`，在 `custom_hud` 与 `custom_hud_passive` 菜单页码指示后原位追加可选后缀（如 `1 / 2 · 28s`），不重绘条目、不改变输入捕获状态，并在最后一份显示关闭时自动清理。 / Adds `SetCustomHudMenuSubtitle(menuId, subtitle)` to append an optional suffix after the page indicator in `custom_hud` and `custom_hud_passive` menus, updating active displays in place without redrawing rows or changing capture, and clearing when the last display closes.
+
 ## [0.7.0] - 2026-12-02
 
 - **菜单生命周期 / Menu lifetime:** S2SDK 鼠标菜单跨死亡、重生、换队和接管 BOT 保留；`HudOpen` 的玩法 HUD 生命周期不变。 / S2SDK mouse menus survive death, respawn, team switches and bot takeover. The gameplay `HudOpen` lifetime is unchanged.

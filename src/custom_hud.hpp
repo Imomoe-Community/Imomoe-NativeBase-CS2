@@ -33,5 +33,6 @@ bool SetCaptureForHud(std::uint64_t id, bool enabled, bool replace);
 bool RefreshMenuHud(int slot, std::uint32_t menu);
 bool SetMenuHudCapture(int slot, std::uint32_t menu, bool captured);
 bool SetMenuHudToggle(std::uint32_t menu, const plg::string& label, bool checked, CustomHudMenuToggleCallback onToggle);
+bool SetMenuHudSubtitle(std::uint32_t menu, const plg::string& subtitle);
 
 } // namespace funrounds::native::detail

@@ -31,6 +31,7 @@ struct MenuHudBackend {
 
 MenuHudDisplays g_displays;
 std::map<std::uint32_t, FooterToggle> g_toggles;
+std::map<std::uint32_t, plg::string> g_subtitles;
 std::uint64_t g_toggleRevision{};
 std::uint64_t g_owner{};
 std::array g_backends{
@@ -55,14 +56,27 @@ void Cancel(int slot, std::uint32_t menu, MenuCancelReason reason) {
     if (OwnsSession(slot, menu)) s2sdk::CancelClientMenu(slot, reason);
 }
 
-void ClearUnusedToggle(std::uint32_t menu) {
-    if (g_toggles.contains(menu) && !g_displays.HasMenu(menu)) g_toggles.erase(menu);
+void ClearUnusedMenuState(std::uint32_t menu) {
+    if (!g_displays.HasMenu(menu)) {
+        g_toggles.erase(menu);
+        g_subtitles.erase(menu);
+    }
 }
 
 void CloseMenu(std::uint32_t menu, int slot) {
     const auto hud = g_displays.Take(slot, menu);
-    ClearUnusedToggle(menu);
+    ClearUnusedMenuState(menu);
     if (hud) HudClose(hud);
+}
+
+plg::string FormattedSubtitle(std::uint32_t menu, int offset) {
+    const int pagination = s2sdk::GetMenuPagination(menu);
+    const int number = pagination > 0 ? offset / pagination + 1 : 1;
+    const int count = s2sdk::GetMenuItemsCount(menu);
+    const int pages = pagination > 0 && count > 0 ? (count - 1) / pagination + 1 : 1;
+    const auto it = g_subtitles.find(menu);
+    const std::string_view suffix = it != g_subtitles.end() ? std::string_view(it->second.data(), it->second.size()) : std::string_view{};
+    return plg::string(FormatMenuHudSubtitle(number, pages, suffix));
 }
 
 bool RenderControls(std::uint64_t hud, std::uint32_t menu, MenuHudPage& page,
@@ -92,12 +106,8 @@ bool RenderControls(std::uint64_t hud, std::uint32_t menu, MenuHudPage& page,
 
 bool Render(std::uint64_t hud, std::uint32_t menu, int slot, MenuHudPage& page, MenuHudMode mode, bool captured) {
     const bool zh = s2sdk::GetClientLanguageCode(slot).starts_with("zh");
-    const int pagination = s2sdk::GetMenuPagination(menu);
-    const int number = pagination > 0 ? page.offset / pagination + 1 : 1;
-    const int count = s2sdk::GetMenuItemsCount(menu);
-    const int pages = pagination > 0 && count > 0 ? (count - 1) / pagination + 1 : 1;
     if (!HudSetText(hud, "Title", "title", s2sdk::GetMenuTitle(menu)) ||
-        !HudSetText(hud, "Subtitle", "subtitle", plg::string(std::format("{} / {}", number, pages))) ||
+        !HudSetText(hud, "Subtitle", "subtitle", FormattedSubtitle(menu, page.offset)) ||
         !HudSetText(hud, "PreviousText", "previous", zh ? "上一页" : "Previous") ||
         !HudSetText(hud, "NextText", "next", zh ? "下一页" : "Next")) {
         return false;
@@ -194,7 +204,7 @@ void HudRetired(std::uint64_t hud, int slot, int reason) {
     if (const auto* display = g_displays.Current(slot); display && display->hud == hud) {
         const auto menu = display->menu;
         g_displays.Take(slot, menu);
-        ClearUnusedToggle(menu);
+        ClearUnusedMenuState(menu);
         Cancel(slot, menu, static_cast<HudCloseReason>(reason) == HudCloseReason::Replaced
             ? MenuCancelReason::Interrupted : MenuCancelReason::Destroyed);
     }
@@ -241,7 +251,7 @@ void DisplayMenu(std::uint32_t menu, int slot) {
         return !g_stopping && SessionMode(slot, menu) == mode &&
                s2sdk::GetClientMenuOffset(slot) == offset && Render(hud, menu, slot, rendered, *mode, captured);
     }, [=](auto hud) {
-        if (previousMenu != menu) ClearUnusedToggle(previousMenu);
+        if (previousMenu != menu) ClearUnusedMenuState(previousMenu);
         HudClose(hud);
     }, fallback);
 }
@@ -252,11 +262,12 @@ void ReapLostCustomHudMenus() {
     // S2SDK resolves the close callback from the current menu type, so a type
     // change can bypass ours. Retire only our layout without modifying SDK state.
     g_displays.ReapLost(OwnsSession, [](int, const MenuHudDisplays::Display& display) {
-        ClearUnusedToggle(display.menu);
+        ClearUnusedMenuState(display.menu);
         HudClose(display.hud);
     });
     // Destroying a configured menu that has never displayed emits no close callback.
     std::erase_if(g_toggles, [](const auto& entry) { return !s2sdk::IsValidMenu(entry.first); });
+    std::erase_if(g_subtitles, [](const auto& entry) { return !s2sdk::IsValidMenu(entry.first); });
 }
 
 bool RefreshMenuHud(int slot, std::uint32_t menu) {
@@ -297,6 +308,25 @@ bool SetMenuHudToggle(std::uint32_t menu, const plg::string& label, bool checked
     return true;
 }
 
+bool SetMenuHudSubtitle(std::uint32_t menu, const plg::string& subtitle) {
+    if (g_stopping || !s2sdk::IsValidMenu(menu)) return false;
+    if (subtitle.find('\0') != plg::string::npos) return false;
+    if (subtitle.empty()) g_subtitles.erase(menu);
+    else g_subtitles.insert_or_assign(menu, subtitle);
+
+    std::vector<std::pair<int, MenuHudDisplays::Display>> active;
+    g_displays.ForEachMenu(menu, [&](int slot, const MenuHudDisplays::Display& display) {
+        active.emplace_back(slot, display);
+    });
+    for (const auto& [slot, display] : active) {
+        if (!OwnsSession(slot, menu)) continue;
+        const auto* current = g_displays.Current(slot);
+        if (!current || current->hud != display.hud || current->menu != menu) continue;
+        (void)HudSetText(current->hud, "Subtitle", "subtitle", FormattedSubtitle(menu, current->page.offset));
+    }
+    return true;
+}
+
 void StartCustomHudMenu() {
     g_stopping = false;
     for (auto& backend : g_backends) {
@@ -309,6 +339,7 @@ void StartCustomHudMenu() {
 void ShutdownCustomHudMenu() {
     g_stopping = true;
     g_toggles.clear();
+    g_subtitles.clear();
     g_displays.Shutdown([](int slot, std::uint32_t menu) {
         Cancel(slot, menu, MenuCancelReason::Destroyed);
     }, HudClose);

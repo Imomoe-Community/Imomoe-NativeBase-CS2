@@ -9,6 +9,7 @@
 #include <cstdint>
 #include <map>
 #include <optional>
+#include <string>
 #include <string_view>
 
 namespace funrounds::native::detail {
@@ -83,6 +84,15 @@ struct MenuHudPage {
     }
 };
 
+inline std::string FormatMenuHudSubtitle(int pageNumber, int pageCount, std::string_view suffix) {
+    std::string text = std::to_string(pageNumber) + " / " + std::to_string(pageCount);
+    if (!suffix.empty()) {
+        text += " \xC2\xB7 ";
+        text += suffix;
+    }
+    return text;
+}
+
 class MenuHudDisplays {
 public:
     struct Display {
@@ -101,6 +111,13 @@ public:
 
     bool HasMenu(std::uint32_t menu) const {
         return std::ranges::any_of(displays_, [menu](const auto& item) { return item.second.menu == menu; });
+    }
+
+    template<class Fn>
+    void ForEachMenu(std::uint32_t menu, Fn&& fn) const {
+        for (const auto& [slot, display] : displays_) {
+            if (display.menu == menu) fn(slot, display);
+        }
     }
 
     template<class Open, class Render, class Close, class Fallback>

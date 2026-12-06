@@ -1,6 +1,6 @@
 {
   "$schema": "https://raw.githubusercontent.com/untrustedmodders/plugify/refs/tags/v3.1.0/schemas/plugin.schema.json",
-  "version": "0.7.0",
+  "version": "0.7.1",
   "name": "imomoe_native_base",
   "description": "Shared Source 2 engine bridges for Imomoe plugins",
   "author": "Mai Ooizumi",
@@ -202,6 +202,17 @@
         { "name": "label", "type": "string" },
         { "name": "checked", "type": "bool" },
         { "name": "onToggle", "type": "function", "prototype": "CustomHudMenuToggleCallback", "ref": false }
+      ],
+      "retType": { "type": "bool" }
+    },
+    {
+      "name": "SetCustomHudMenuSubtitle",
+      "funcName": "SetCustomHudMenuSubtitle",
+      "group": "CustomHud",
+      "description": "On the game thread, set or clear an optional subtitle suffix for a valid S2SDK menu handle (appended after the page indicator, for example '1 / 2 · 28s'). An empty subtitle clears the suffix. Updates active custom_hud displays for that menu in place without redrawing rows or changing capture, and clears when the last display closes.",
+      "paramTypes": [
+        { "name": "menuId", "type": "uint32" },
+        { "name": "subtitle", "type": "string" }
       ],
       "retType": { "type": "bool" }
     },

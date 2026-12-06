@@ -530,6 +530,39 @@ bool funrounds::native::detail::SetCaptureForHud(std::uint64_t hud, bool capture
     return true;
 }
 
+void SubtitleSuffix() {
+    Check(!SetMenuHudSubtitle(0, "20s") && !SetMenuHudSubtitle(kParent, plg::string("2\0s", 3)) &&
+          SetMenuHudSubtitle(kParent, "29s"), "valid menu must accept subtitle suffix before display");
+    f.parentRows = 10;
+    f.Display(kParent);
+    const auto hud = first.hud;
+    const auto captures = f.captures;
+    Check(first.text.at({"Subtitle", "subtitle"}) == "1 / 2 \xC2\xB7 29s",
+          "initial render must include configured subtitle suffix");
+    Check(SetMenuHudSubtitle(kParent, "28s") && first.hud == hud && f.captures == captures &&
+          first.text.at({"Subtitle", "subtitle"}) == "1 / 2 \xC2\xB7 28s",
+          "live subtitle update must not recreate or re-capture the HUD");
+    f.click(hud, kSlot, "Next");
+    Check(first.text.at({"Subtitle", "subtitle"}) == "2 / 2 \xC2\xB7 28s",
+          "page navigation must preserve the subtitle suffix");
+    Check(SetMenuHudSubtitle(kParent, "") &&
+          first.text.at({"Subtitle", "subtitle"}) == "2 / 2",
+          "empty subtitle must clear the suffix in place");
+    Check(SetMenuHudSubtitle(kParent, "15s"), "set suffix before closing");
+    f.CloseSession();
+    f.Display(kParent);
+    Check(first.text.at({"Subtitle", "subtitle"}) == "1 / 2",
+          "closing the last display must forget the subtitle suffix");
+    Check(SetMenuHudSubtitle(kNeverDisplayed, "9s"), "set pending suffix");
+    f.pendingValid = false;
+    ReapLostCustomHudMenus();
+    f.pendingValid = true;
+    f.Display(kNeverDisplayed);
+    Check(first.text.at({"Subtitle", "subtitle"}) == "1 / 1",
+          "reaping invalid menu must prune its pending subtitle suffix");
+    f.CloseSession();
+}
+
 int main() {
     try {
         BindSdk();
@@ -541,6 +574,7 @@ int main() {
         PassiveCapture();
         Footer();
         SharedFooterRequiresRefresh();
+        SubtitleSuffix();
         ShutdownCustomHudMenu();
         Check(f.backends.empty(), "shutdown must unregister both types");
         RegistrationCollision();

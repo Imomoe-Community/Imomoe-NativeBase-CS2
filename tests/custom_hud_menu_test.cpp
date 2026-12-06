@@ -140,6 +140,17 @@ int main() {
 
     events.clear();
     displays.ShowPage(1, 7, *first, MenuHudMode::Interactive, true, id(105), success, close, fallback);
+    std::vector<int> matchingSlots;
+    displays.ForEachMenu(7, [&](int slot, const MenuHudDisplays::Display& display) {
+        matchingSlots.push_back(slot);
+        if (display.hud != 105) events.push_back(999);
+    });
+    if (matchingSlots != std::vector<int>{1} ||
+        FormatMenuHudSubtitle(1, 3, "") != "1 / 3" ||
+        FormatMenuHudSubtitle(2, 3, "28s") != "2 / 3 \xC2\xB7 28s") {
+        std::cerr << "Subtitle formatting or active menu enumeration mismatched\n";
+        return 1;
+    }
     displays.Shutdown([&](int slot, std::uint32_t menu) {
         events.push_back(displays.Current(slot) ? 0 : menu);
     }, close);

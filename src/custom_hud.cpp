@@ -560,3 +560,7 @@ extern "C" PLUGIN_API bool SetCustomHudMenuToggle(std::uint32_t menuId, const pl
                                                  CustomHudMenuToggleCallback onToggle) {
     return OnGameThread() && SetMenuHudToggle(menuId, label, checked, onToggle);
 }
+
+extern "C" PLUGIN_API bool SetCustomHudMenuSubtitle(std::uint32_t menuId, const plg::string& subtitle) {
+    return OnGameThread() && SetMenuHudSubtitle(menuId, subtitle);
+}
