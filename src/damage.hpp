@@ -30,6 +30,12 @@ using EntityDamagePreCallback = std::int32_t (*)(std::int32_t victimHandle,
 
 bool EnsureDamageAvailable();
 bool EnsureEntityDamageAvailable();
+bool EnsureProjectileHeadTraceAvailable() noexcept;
+bool TraceProjectileHeadHit(std::int32_t projectileHandle,
+                            std::int32_t victimHandle,
+                            const float position[3],
+                            const float direction[3],
+                            float maxDistance) noexcept;
 #if defined(FUNROUNDS_NATIVE_LIFECYCLE_PROBE)
 bool ProbeNativeDamagePaths(std::int32_t pawnHandle,
                             std::int32_t victimHandle,

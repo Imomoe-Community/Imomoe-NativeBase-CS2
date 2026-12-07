@@ -363,6 +363,40 @@ void frame_tokens_nest_and_unwind() {
     require(DamageFrameStack::ActiveCalls() == 0);
 }
 
+void projectile_head_trace_segment_validates_and_clamps() {
+    using funrounds::native::detail::BuildProjectileHeadTraceSegment;
+    using funrounds::native::detail::ProjectileHeadTraceSegment;
+
+    const float pos[3]{100.0f, -50.0f, 64.0f};
+    const float zeroDir[3]{0.0f, 0.0f, 0.0f};
+    const float dirX[3]{200.0f, 0.0f, 0.0f};
+    const float diag[3]{3.0f, 4.0f, 0.0f};
+    const float nanDir[3]{std::numeric_limits<float>::quiet_NaN(), 0.0f, 0.0f};
+    const float infPos[3]{1.0f, std::numeric_limits<float>::infinity(), 0.0f};
+
+    ProjectileHeadTraceSegment seg;
+    require(!BuildProjectileHeadTraceSegment(nullptr, dirX, 48.0f, seg));
+    require(!BuildProjectileHeadTraceSegment(pos, nullptr, 48.0f, seg));
+    require(!BuildProjectileHeadTraceSegment(pos, zeroDir, 48.0f, seg));
+    require(!BuildProjectileHeadTraceSegment(pos, dirX, 0.0f, seg));
+    require(!BuildProjectileHeadTraceSegment(pos, dirX, -5.0f, seg));
+    require(!BuildProjectileHeadTraceSegment(pos, dirX, std::numeric_limits<float>::infinity(), seg));
+    require(!BuildProjectileHeadTraceSegment(pos, nanDir, 48.0f, seg));
+    require(!BuildProjectileHeadTraceSegment(infPos, dirX, 48.0f, seg));
+
+    require(BuildProjectileHeadTraceSegment(pos, dirX, 48.0f, seg));
+    require(seg.start[0] == 84.0f && seg.start[1] == -50.0f && seg.start[2] == 64.0f);
+    require(seg.end[0] == 148.0f && seg.end[1] == -50.0f && seg.end[2] == 64.0f);
+
+    // Distances above 128.0f clamp to 128.0f while direction normalizes cleanly.
+    require(BuildProjectileHeadTraceSegment(pos, diag, 512.0f, seg));
+    require(std::abs(seg.start[0] - (100.0f - 0.6f * 16.0f)) < 1e-4f);
+    require(std::abs(seg.start[1] - (-50.0f - 0.8f * 16.0f)) < 1e-4f);
+    require(std::abs(seg.end[0] - (100.0f + 0.6f * 128.0f)) < 1e-4f);
+    require(std::abs(seg.end[1] - (-50.0f + 0.8f * 128.0f)) < 1e-4f);
+    require(seg.end[2] == 64.0f);
+}
+
 } // namespace
 
 int main() {
@@ -379,4 +413,5 @@ int main() {
     player_and_entity_scopes_are_independent();
     only_force_death_bypasses_player_damage_callbacks();
     frame_tokens_nest_and_unwind();
+    projectile_head_trace_segment_validates_and_clamps();
 }

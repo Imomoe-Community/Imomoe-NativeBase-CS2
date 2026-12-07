@@ -982,6 +982,28 @@
       "retType": { "type": "float" }
     },
     {
+      "name": "HasProjectileHeadTrace",
+      "funcName": "HasProjectileHeadTrace",
+      "group": "Damage",
+      "description": "Reports whether CNavPhysicsInterface hitbox trace resolution is available for projectile head checks.",
+      "paramTypes": [],
+      "retType": { "type": "bool" }
+    },
+    {
+      "name": "TraceProjectileHeadHit",
+      "funcName": "TraceProjectileHeadHit",
+      "group": "Damage",
+      "description": "Traces along a projectile impact ray through the player hull and reports whether it hits victimPawnHandle's head hitbox.",
+      "paramTypes": [
+        { "name": "projectileHandle", "type": "int32", "ref": false },
+        { "name": "victimPawnHandle", "type": "int32", "ref": false },
+        { "name": "position", "type": "vec3", "ref": false },
+        { "name": "direction", "type": "vec3", "ref": false },
+        { "name": "maxDistance", "type": "float", "ref": false }
+      ],
+      "retType": { "type": "bool" }
+    },
+    {
       "name": "TakeEntityDamageWithWeapon",
       "funcName": "TakeEntityDamageWithWeapon",
       "group": "Damage",

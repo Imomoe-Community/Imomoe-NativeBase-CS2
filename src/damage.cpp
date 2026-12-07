@@ -959,6 +959,49 @@ bool EnsureEntityDamageAvailable() {
     return EnsureDamageCommonReady();
 }
 
+bool EnsureProjectileHeadTraceAvailable() noexcept {
+    try {
+        return EnsureEngine() && ((g_damage.navVtable && g_damage.traceLine) || ResolveNavPhysics());
+    } catch (...) {
+        return false;
+    }
+}
+
+bool TraceProjectileHeadHit(std::int32_t projectileHandle,
+                            std::int32_t victimHandle,
+                            const float position[3],
+                            const float direction[3],
+                            float maxDistance) noexcept {
+    try {
+        if (victimHandle == -1 || !EnsureProjectileHeadTraceAvailable() || !IsPlayerPawn(victimHandle)) {
+            return false;
+        }
+        void* victim = EntityFromHandle(victimHandle);
+        if (!victim || HandleFromEntity(victim) != victimHandle) {
+            return false;
+        }
+        void* ignore = nullptr;
+        if (projectileHandle != -1) {
+            ignore = EntityFromHandle(projectileHandle);
+            if (!ignore || HandleFromEntity(ignore) != projectileHandle) {
+                return false;
+            }
+        }
+        ProjectileHeadTraceSegment segment;
+        if (!BuildProjectileHeadTraceSegment(position, direction, maxDistance, segment)) {
+            return false;
+        }
+        CGameTrace trace;
+        return TraceHead(Vector{segment.start[0], segment.start[1], segment.start[2]},
+                         Vector{segment.end[0], segment.end[1], segment.end[2]},
+                         ignore,
+                         victim,
+                         trace);
+    } catch (...) {
+        return false;
+    }
+}
+
 #if defined(FUNROUNDS_NATIVE_LIFECYCLE_PROBE)
 bool ProbeNativeDamagePaths(std::int32_t pawnHandle,
                             std::int32_t victimHandle,
@@ -1367,6 +1410,21 @@ extern "C" PLUGIN_API float GetCurrentDirectFirearmSourceBearing() {
     const auto [x, y] = funrounds::native::DamageFrameStack::DirectFirearmRay();
     if (std::hypot(x, y) <= 0.001f) return std::numeric_limits<float>::quiet_NaN();
     return std::atan2(-y, -x) * 57.2957795131f;
+}
+
+extern "C" PLUGIN_API bool HasProjectileHeadTrace() {
+    return funrounds::native::detail::EnsureProjectileHeadTraceAvailable();
+}
+
+extern "C" PLUGIN_API bool TraceProjectileHeadHit(std::int32_t projectileHandle,
+                                                  std::int32_t victimHandle,
+                                                  const plg::vec3& position,
+                                                  const plg::vec3& direction,
+                                                  float maxDistance) {
+    const float positionValues[]{position.x, position.y, position.z};
+    const float directionValues[]{direction.x, direction.y, direction.z};
+    return funrounds::native::detail::TraceProjectileHeadHit(
+        projectileHandle, victimHandle, positionValues, directionValues, maxDistance);
 }
 
 extern "C" PLUGIN_API std::int32_t TakeEntityDamageWithWeapon(std::int32_t victimHandle,
