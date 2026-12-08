@@ -263,5 +263,63 @@ int main() {
         Check(attaches == 1 && detaches == 1 && !static_cast<bool>(policies), "detaches once all policies cleared");
     }
 
+    // 5. Synthesized primary attack detection, recipient restoration, and scope nesting.
+    {
+        Check(IsSynthesizedPrimaryAttack(0, 0, kAssistApplyButtons, primary, 0),
+              "detects server-synthesized primary fire when raw primary was absent");
+        Check(!IsSynthesizedPrimaryAttack(primary, 0, kAssistApplyButtons, primary, 0),
+              "manual primary fire is not treated as synthesized");
+        Check(!IsSynthesizedPrimaryAttack(0, primary, kAssistApplyButtons, primary, 0),
+              "suppressed primary is not treated as synthesized");
+        Check(!IsSynthesizedPrimaryAttack(0, 0, kAssistApplyButtons, primary, primary),
+              "cleared primary is not treated as synthesized");
+        Check(!IsSynthesizedPrimaryAttack(0, 0, kAssistApplyAngles, primary, 0),
+              "missing apply-buttons flag is not treated as synthesized");
+
+        std::int32_t count = 0;
+        std::uint64_t mask = 0;
+        RestoreFireBulletsRecipient(6, count, mask);
+        Check(count == 7 && mask == (std::uint64_t{1} << 6),
+              "empty recipient filter expands count to shooterSlot + 1");
+
+        count = 6;
+        mask = 0b00111111ULL;
+        RestoreFireBulletsRecipient(6, count, mask);
+        Check(count == 7 && mask == 0b01111111ULL,
+              "highest slot extends clientCount beyond bots");
+
+        count = 10;
+        mask = std::uint64_t{1} << 9;
+        RestoreFireBulletsRecipient(1, count, mask);
+        Check(count == 10 && mask == ((std::uint64_t{1} << 9) | (std::uint64_t{1} << 1)),
+              "lower slot preserves existing higher clientCount");
+
+        count = -1;
+        mask = 0;
+        RestoreFireBulletsRecipient(2, count, mask);
+        Check(count == -1 && mask == (std::uint64_t{1} << 2),
+              "broadcast sentinel count (-1) remains -1");
+
+        count = 3;
+        mask = 0b111ULL;
+        RestoreFireBulletsRecipient(-1, count, mask);
+        RestoreFireBulletsRecipient(64, count, mask);
+        Check(count == 3 && mask == 0b111ULL,
+              "invalid shooter slots are ignored");
+
+        SynthesizedAttackScopeStack stack;
+        Check(stack.Empty() && stack.ActiveSlot() == -1, "stack starts empty");
+        stack.Push(6);
+        Check(!stack.Empty() && stack.ActiveSlot() == 6, "top reflects pushed synthesized slot");
+        stack.SetTop(3);
+        Check(stack.ActiveSlot() == 3, "SetTop updates current frame slot");
+        stack.Push(-1);
+        Check(stack.ActiveSlot() == -1, "nested frame shadows outer slot");
+        stack.Pop();
+        Check(stack.ActiveSlot() == 3, "popping nested frame restores outer slot");
+        stack.Pop();
+        Check(stack.Empty() && stack.ActiveSlot() == -1, "balanced pop returns to empty");
+    }
+
     return 0;
 }

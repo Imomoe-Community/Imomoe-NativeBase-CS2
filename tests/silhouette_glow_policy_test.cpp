@@ -80,5 +80,19 @@ int main() {
 
     table.ClearAll();
     require(table.Empty());
+
+    const std::uint16_t activeIndices[]{5, 12, 439};
+    require(IsActiveNetworkableIndex(activeIndices, 3, 5));
+    require(IsActiveNetworkableIndex(activeIndices, 3, 439));
+    require(!IsActiveNetworkableIndex(activeIndices, 3, 440));
+    require(!IsActiveNetworkableIndex(activeIndices, 3, -1));
+    require(!IsActiveNetworkableIndex(activeIndices, 3, kMaxTransmitEdicts));
+    require(!IsActiveNetworkableIndex(nullptr, 0, 5));
+
+    require(CanForceCrossPvsEntity(false, activeIndices, 3, 439));
+    require(CanForceCrossPvsEntity(true, nullptr, 0, 440));
+    require(!CanForceCrossPvsEntity(false, activeIndices, 3, 440));
+    require(!CanForceCrossPvsEntity(true, activeIndices, 3, -1));
+    require(!CanForceCrossPvsEntity(true, activeIndices, 3, kMaxTransmitEdicts));
     return 0;
 }

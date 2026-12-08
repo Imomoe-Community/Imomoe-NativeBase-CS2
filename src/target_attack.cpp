@@ -7,7 +7,9 @@
 #include <cstring>
 #include <thread>
 #include <cstrike15/usercmd.h>
+#include <engine/igameeventsystem.h>
 #include <entity2/entityinstance.h>
+#include <networksystem/inetworkserializer.h>
 #include <networkvar.h>
 #include <plugin_export.h>
 #include <polyhook/polyhook.hpp>
@@ -24,12 +26,18 @@ namespace {
 using WeaponCommand = void (*)(std::int32_t playerSlot, std::int32_t pawn);
 using Phase = polyhook::CallbackType;
 using Result = polyhook::ResultType;
+using PostEventAbstractFn = void (IGameEventSystem::*)(
+    CSplitScreenSlot, bool, int, const uint64*,
+    INetworkMessageInternal*, const CNetMessage*, unsigned long, NetChannelBufType_t);
 constexpr auto kRunCommand = SignatureKey{"FunRounds::RunPlayerCommand"};
 
 void* entry{};
 polyhook::HookHandle hook{};
 AttackPolicies attackPolicies;
 WeaponCommand weaponCommand{};
+IGameEventSystem* g_gameEventSystem{};
+bool g_assistPostAttached{};
+bool g_fireBulletsHookAttached{};
 std::thread::id gameThread{};
 SchemaField chain{};
 SchemaField pawnController{};
@@ -39,6 +47,7 @@ struct CommandIdentity {
     std::int32_t slot{-1};
 };
 thread_local CommandIdentity currentWeaponCommand;
+thread_local SynthesizedAttackScopeStack g_synthesizedAttackScope;
 
 void* Resolve() {
     if (!(EnsureEngine() && __polyhook_HookDetour && __polyhook_FindDetour &&
@@ -48,8 +57,45 @@ void* Resolve() {
     return ProbeSignature(kRunCommand);
 }
 
+bool EnsurePawnControllerSchema() {
+    if (pawnController.size == sizeof(std::uint32_t)) return true;
+    return ResolveSchemaField("CBasePlayerPawn", "m_hController", sizeof(std::uint32_t), pawnController);
+}
+
+polyhook::HookHandle ResolvePostEventHook() {
+    if (!EnsureEngine() || !__s2sdk_QueryInterface || !__polyhook_FindVirtual2 ||
+        !__polyhook_AddCallback || !__polyhook_RemoveCallback || !__polyhook_IsCallbackRegistered ||
+        !__polyhook_GetArgumentPointer || !__polyhook_GetArgumentInt32 || !__polyhook_SetArgumentInt32) {
+        return nullptr;
+    }
+    if (!g_gameEventSystem) {
+        g_gameEventSystem = static_cast<IGameEventSystem*>(
+            s2sdk::QueryInterface("engine2", GAMEEVENTSYSTEM_INTERFACE_VERSION));
+    }
+    if (!g_gameEventSystem) return nullptr;
+    auto postEvent = static_cast<PostEventAbstractFn>(&IGameEventSystem::PostEventAbstract);
+    return polyhook::FindVirtual2(g_gameEventSystem, reinterpret_cast<void*&>(postEvent));
+}
+
+bool ResolveCommandAssistSupport() {
+    return Resolve() != nullptr && EnsurePawnControllerSchema() && ResolvePostEventHook() != nullptr;
+}
+
+std::int32_t ResolveControllerSlotFromPawn(const void* pawn) noexcept {
+    if (!pawn || pawnController.size != sizeof(std::uint32_t)) return -1;
+    std::uint32_t controllerHandle{};
+    std::memcpy(&controllerHandle, static_cast<const std::byte*>(pawn) + pawnController.offset, sizeof(controllerHandle));
+    const auto controllerId = ToApiHandle(controllerHandle);
+    if (!IsPlayerController(controllerId)) return -1;
+    auto* controller = static_cast<CEntityInstance*>(EntityFromHandle(controllerId));
+    if (!controller) return -1;
+    return controller->GetRefEHandle().GetEntryIndex() - 1;
+}
+
 Result FilterAttack(polyhook::HookHandle, polyhook::ParametersHandle args, std::int32_t,
                     polyhook::ReturnHandle, Phase) noexcept {
+    const bool trackSynthesized = g_assistPostAttached && gameThread == std::this_thread::get_id();
+    if (trackSynthesized) g_synthesizedAttackScope.Push(-1);
     if (!args || !attackPolicies || gameThread != std::this_thread::get_id()) return Result::Ignored;
     try {
         auto* service = static_cast<std::byte*>(polyhook::GetArgument<void*>(args, 0));
@@ -77,9 +123,42 @@ Result FilterAttack(polyhook::HookHandle, polyhook::ParametersHandle args, std::
             if (mask != 0 && (flags & kAssistApplyButtons) != 0) {
                 StripAttackButtons(*cmd, mask, IN_ATTACK, IN_ATTACK2);
             }
+            if (trackSynthesized && IsSynthesizedPrimaryAttack(raw, mask, flags, injectButtons, clearButtons)) {
+                g_synthesizedAttackScope.SetTop(ResolveControllerSlotFromPawn(pawn));
+            }
         }
     } catch (...) {
         // A command callback cannot unwind through the engine.
+    }
+    return Result::Ignored;
+}
+
+Result FinishAssistCommandScope(polyhook::HookHandle, polyhook::ParametersHandle, std::int32_t,
+                                polyhook::ReturnHandle, Phase) noexcept {
+    if (g_assistPostAttached && gameThread == std::this_thread::get_id()) {
+        g_synthesizedAttackScope.Pop();
+    }
+    return Result::Ignored;
+}
+
+Result RestoreSynthesizedFireBullets(polyhook::HookHandle, polyhook::ParametersHandle params, std::int32_t,
+                                     polyhook::ReturnHandle, Phase) noexcept {
+    const auto shooterSlot = g_synthesizedAttackScope.ActiveSlot();
+    if (shooterSlot < 0 || !params || gameThread != std::this_thread::get_id()) return Result::Ignored;
+    try {
+        auto* message = polyhook::GetArgument<INetworkMessageInternal*>(params, 5);
+        const auto* info = message ? message->GetNetMessageInfo() : nullptr;
+        if (!info || info->m_MessageId != kGeFireBulletsMessageId) return Result::Ignored;
+        auto* clients = polyhook::GetArgument<std::uint64_t*>(params, 4);
+        if (!clients) return Result::Ignored;
+        auto clientCount = polyhook::GetArgument<std::int32_t>(params, 3);
+        const auto previousCount = clientCount;
+        RestoreFireBulletsRecipient(shooterSlot, clientCount, *clients);
+        if (clientCount != previousCount) {
+            polyhook::SetArgumentInt32(params, 3, clientCount);
+        }
+    } catch (...) {
+        // PostEventAbstract cannot unwind through engine2.
     }
     return Result::Ignored;
 }
@@ -141,6 +220,65 @@ bool AttachAttackFilter() {
     return true;
 }
 
+bool DetachAssistAudioHooks() {
+    bool eventClean = true;
+    if (g_fireBulletsHookAttached) {
+        if (g_gameEventSystem && __polyhook_FindVirtual2 && __polyhook_IsCallbackRegistered && __polyhook_RemoveCallback) {
+            auto postEvent = static_cast<PostEventAbstractFn>(&IGameEventSystem::PostEventAbstract);
+            const auto eventHook = polyhook::FindVirtual2(g_gameEventSystem, reinterpret_cast<void*&>(postEvent));
+            if (eventHook && polyhook::IsCallbackRegistered(eventHook, Phase::Pre, RestoreSynthesizedFireBullets)) {
+                (void)polyhook::RemoveCallback(eventHook, Phase::Pre, RestoreSynthesizedFireBullets);
+                eventClean = !polyhook::IsCallbackRegistered(eventHook, Phase::Pre, RestoreSynthesizedFireBullets);
+            }
+            if (eventClean) {
+                g_fireBulletsHookAttached = false;
+            }
+        } else {
+            eventClean = false;
+        }
+    }
+    bool postClean = true;
+    if (g_assistPostAttached) {
+        DetourSlot slot(entry, hook);
+        postClean = slot.Remove(Phase::Post, FinishAssistCommandScope) && slot.Release();
+        if (postClean) {
+            g_assistPostAttached = false;
+        }
+    }
+    if (!g_fireBulletsHookAttached && !g_assistPostAttached) {
+        g_gameEventSystem = nullptr;
+    }
+    return eventClean && postClean;
+}
+
+bool AttachAssistAudioHooks() {
+    if (!ResolveCommandAssistSupport() || !AcquireCommandHook(Resolve())) return false;
+    if (!g_assistPostAttached) {
+        if (!DetourSlot(entry, hook).Add(Phase::Post, FinishAssistCommandScope)) {
+            (void)DetachAssistAudioHooks();
+            return false;
+        }
+        g_assistPostAttached = true;
+    }
+    if (!g_fireBulletsHookAttached) {
+        const auto eventHook = ResolvePostEventHook();
+        if (!eventHook) {
+            (void)DetachAssistAudioHooks();
+            return false;
+        }
+        if (!polyhook::IsCallbackRegistered(eventHook, Phase::Pre, RestoreSynthesizedFireBullets)) {
+            (void)polyhook::AddCallback(eventHook, Phase::Pre, RestoreSynthesizedFireBullets);
+        }
+        if (!polyhook::IsCallbackRegistered(eventHook, Phase::Pre, RestoreSynthesizedFireBullets)) {
+            (void)DetachAssistAudioHooks();
+            return false;
+        }
+        g_fireBulletsHookAttached = true;
+    }
+    gameThread = std::this_thread::get_id();
+    return true;
+}
+
 bool AttachWeaponCommand(WeaponCommand callback) {
     if (!callback) return false;
     if (weaponCommand) return weaponCommand == callback;
@@ -174,7 +312,9 @@ bool ShutdownAttackInputFilter() noexcept {
 
 bool ShutdownCommandAssist() noexcept {
     try {
-        return attackPolicies.SetAssist(nullptr, AttachAttackFilter, DetachAttackFilter);
+        const bool policyClean = attackPolicies.SetAssist(nullptr, AttachAttackFilter, DetachAttackFilter);
+        const bool audioClean = DetachAssistAudioHooks();
+        return policyClean && audioClean;
     } catch (...) {
         return false;
     }
@@ -183,7 +323,7 @@ bool ShutdownCommandAssist() noexcept {
 bool HasNativeWeaponCommand() noexcept {
     try {
         if (currentCommandOffset > 0) return true;
-        if (!Resolve() || !ResolveSchemaField("CBasePlayerPawn", "m_hController", sizeof(std::uint32_t), pawnController))
+        if (!Resolve() || !EnsurePawnControllerSchema())
             return false;
         currentCommandOffset = ProbeOffset(OffsetKey{"FunRounds::PlayerControllerCurrentCommand"});
         return currentCommandOffset > 0;
@@ -242,15 +382,28 @@ extern "C" PLUGIN_API bool SetAttackInputFilterCallback(
 }
 
 extern "C" PLUGIN_API bool HasCommandAssistSupport() noexcept {
-    return HasTargetAttackSupport();
+    try {
+        return funrounds::native::detail::ResolveCommandAssistSupport();
+    } catch (...) {
+        return false;
+    }
 }
 
 extern "C" PLUGIN_API bool SetCommandAssistCallback(
     bool enabled, funrounds::native::detail::CommandAssist callback) noexcept {
     try {
         using namespace funrounds::native::detail;
-        return enabled ? callback && attackPolicies.SetAssist(callback, AttachAttackFilter, DetachAttackFilter)
-                       : ShutdownCommandAssist();
+        if (!enabled) {
+            return ShutdownCommandAssist();
+        }
+        if (!callback || !AttachAssistAudioHooks()) {
+            return false;
+        }
+        if (!attackPolicies.SetAssist(callback, AttachAttackFilter, DetachAttackFilter)) {
+            (void)DetachAssistAudioHooks();
+            return false;
+        }
+        return true;
     } catch (...) {
         return false;
     }

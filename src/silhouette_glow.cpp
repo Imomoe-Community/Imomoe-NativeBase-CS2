@@ -13,7 +13,11 @@
 
 #include <edict.h>
 #include <eiface.h>
+#include <entity2/entityclass.h>
+#include <entity2/entityidentity.h>
+#include <entity2/entityinstance.h>
 #include <iserver.h>
+#include <iservernetworkable.h>
 #include <network_connection.pb.h>
 #include <polyhook/polyhook.hpp>
 
@@ -52,6 +56,7 @@ std::mutex g_transmitMutex;
 ViewerTransmitTable g_table;
 std::thread::id g_gameThread;
 void* g_network{};
+ISource2GameEntities* g_gameEntities{};
 void (*g_finishSnapshots)(void*){};
 std::uint32_t (*g_setTransmitState)(void*, std::uint32_t){};
 int g_transmitComponentOffset{-1};
@@ -100,14 +105,10 @@ void WriteSchemaMember(std::byte* base, const SchemaField& field, const T& value
 
 bool TransmitPrerequisitesReady() noexcept {
     if (!EnsureEngine() || !__s2sdk_QueryInterface ||
-        !__s2sdk_OnServerCheckTransmit_Register || !__s2sdk_OnServerCheckTransmit_Unregister ||
         !__s2sdk_OnEntityDeleted_Register || !__s2sdk_OnEntityDeleted_Unregister ||
-        !__s2sdk_GetTransmitInfoPlayerSlot || !__s2sdk_SetTransmitInfoEntity ||
-        !__s2sdk_ClearTransmitInfoEntity || !__s2sdk_ClearTransmitInfoAlways ||
-        !__s2sdk_ClearTransmitInfoOutOfPVS || !__s2sdk_SetTransmitInfoNonPlayer ||
-        !__s2sdk_ClearTransmitInfoNonPlayer || !__polyhook_FindVirtual2 ||
-        !__polyhook_AddCallback || !__polyhook_RemoveCallback ||
-        !__polyhook_IsCallbackRegistered || !__polyhook_GetArgumentInt32) {
+        !__polyhook_FindVirtual2 || !__polyhook_AddCallback || !__polyhook_RemoveCallback ||
+        !__polyhook_IsCallbackRegistered || !__polyhook_GetArgumentInt32 ||
+        !__polyhook_GetArgumentPointer) {
         return false;
     }
     g_finishSnapshots = reinterpret_cast<decltype(g_finishSnapshots)>(
@@ -125,40 +126,95 @@ bool TransmitPrerequisitesReady() noexcept {
         return false;
     }
     g_network = s2sdk::QueryInterface("engine2", NETWORKSERVERSERVICE_INTERFACE_VERSION);
-    if (!g_network) {
+    g_gameEntities = static_cast<ISource2GameEntities*>(
+        s2sdk::QueryInterface("server", INTERFACEVERSION_SERVERGAMEENTS));
+    if (!g_network || !g_gameEntities) {
         return false;
     }
     auto mapEnd = &INetworkServerService::DisconnectGameNow;
-    return polyhook::FindVirtual2(g_network, reinterpret_cast<void*&>(mapEnd)) != nullptr;
+    auto checkTransmit = &ISource2GameEntities::CheckTransmit;
+    return polyhook::FindVirtual2(g_network, reinterpret_cast<void*&>(mapEnd)) != nullptr &&
+           polyhook::FindVirtual2(g_gameEntities, reinterpret_cast<void*&>(checkTransmit)) != nullptr;
 }
 
-void FilterTransmit(const plg::vector<void*>& recipients) {
-    const std::lock_guard lock(g_transmitMutex);
-    if (g_table.Empty()) {
-        return;
+ResultType FilterTransmit(polyhook::HookHandle, polyhook::ParametersHandle params, int,
+                          polyhook::ReturnHandle, CallbackType) noexcept {
+    if (!params) {
+        return ResultType::Ignored;
     }
-    for (auto* info : recipients) {
-        if (!info) {
-            continue;
+    try {
+        const std::lock_guard lock(g_transmitMutex);
+        if (g_table.Empty()) {
+            return ResultType::Ignored;
         }
-        const int slot = s2sdk::GetTransmitInfoPlayerSlot(info);
+        auto** infoList = polyhook::GetArgument<CCheckTransmitInfo**>(params, 1);
+        const auto infoCount = polyhook::GetArgument<std::int32_t>(params, 2);
+        auto* unionTransmitEdicts = polyhook::GetArgument<CBitVec<MAX_EDICTS>*>(params, 3);
+        const auto* entityIndices = polyhook::GetArgument<const std::uint16_t*>(params, 6);
+        const auto entityIndexCount = polyhook::GetArgument<std::int32_t>(params, 7);
+        if (!infoList || infoCount <= 0) {
+            return ResultType::Ignored;
+        }
+        const auto indexCount = entityIndexCount > 0 ? static_cast<std::size_t>(entityIndexCount) : 0u;
+
         for (const auto& rule : g_table.Rules()) {
-            switch (EvaluateViewerTransmit(rule, slot)) {
-            case TransmitDecision::Deny:
-                s2sdk::ClearTransmitInfoEntity(info, rule.entity);
-                s2sdk::ClearTransmitInfoAlways(info, rule.entity);
-                s2sdk::ClearTransmitInfoOutOfPVS(info, rule.entity);
-                s2sdk::SetTransmitInfoNonPlayer(info, rule.entity);
-                break;
-            case TransmitDecision::AllowForceCrossPvs:
-                s2sdk::SetTransmitInfoEntity(info, rule.entity);
-                s2sdk::ClearTransmitInfoNonPlayer(info, rule.entity);
-                break;
-            case TransmitDecision::AllowDefaultPvs:
-                break;
+            auto* entity = static_cast<CEntityInstance*>(EntityFromHandle(rule.entity));
+            if (!entity || HandleFromEntity(entity) != rule.entity) {
+                continue;
+            }
+            const int entIndex = entity->GetEntityIndex().Get();
+            if (entIndex < 0 || entIndex >= MAX_EDICTS) {
+                continue;
+            }
+            const bool hasServerClass =
+                entity->m_pEntity && entity->m_pEntity->m_pClass && entity->m_pEntity->m_pClass->m_pServerClass != nullptr;
+            const bool canForceCrossPvs =
+                hasServerClass && unionTransmitEdicts != nullptr &&
+                silhouette_glow::CanForceCrossPvsEntity(
+                    unionTransmitEdicts->IsBitSet(entIndex), entityIndices, indexCount, entIndex);
+
+            for (std::int32_t i = 0; i < infoCount; ++i) {
+                auto* info = infoList[i];
+                if (!info) {
+                    continue;
+                }
+                const int slot = info->m_nPlayerSlot.Get();
+                switch (EvaluateViewerTransmit(rule, slot)) {
+                case TransmitDecision::Deny:
+                    if (info->m_pTransmitEntity) {
+                        info->m_pTransmitEntity->Clear(entIndex);
+                    }
+                    if (info->m_pTransmitAlways) {
+                        info->m_pTransmitAlways->Clear(entIndex);
+                    }
+                    if (info->m_pTransmitOutOfPVS) {
+                        info->m_pTransmitOutOfPVS->Clear(entIndex);
+                    }
+                    if (info->m_pNonTransmitEntity) {
+                        info->m_pNonTransmitEntity->Set(entIndex);
+                    }
+                    break;
+                case TransmitDecision::AllowForceCrossPvs:
+                    if (canForceCrossPvs) {
+                        if (info->m_pTransmitEntity) {
+                            info->m_pTransmitEntity->Set(entIndex);
+                        }
+                        if (info->m_pNonTransmitEntity) {
+                            info->m_pNonTransmitEntity->Clear(entIndex);
+                        }
+                        // Ensure engine2 PackEntities packs out-of-PVS entities forced here.
+                        unionTransmitEdicts->Set(entIndex);
+                    }
+                    break;
+                case TransmitDecision::AllowDefaultPvs:
+                    break;
+                }
             }
         }
+    } catch (...) {
+        // CheckTransmit runs inside the engine snapshot loop; never unwind across it.
     }
+    return ResultType::Ignored;
 }
 
 void EntityDeleted(std::int32_t entity) {
@@ -195,6 +251,25 @@ bool DetachMapHook() noexcept {
     return true;
 }
 
+bool DetachTransmitHook() noexcept {
+    if (!g_transmitListening) {
+        return true;
+    }
+    if (!g_gameEntities || !__polyhook_FindVirtual2 || !__polyhook_IsCallbackRegistered || !__polyhook_RemoveCallback) {
+        return false;
+    }
+    auto checkTransmit = &ISource2GameEntities::CheckTransmit;
+    const auto hook = polyhook::FindVirtual2(g_gameEntities, reinterpret_cast<void*&>(checkTransmit));
+    if (hook && polyhook::IsCallbackRegistered(hook, CallbackType::Post, FilterTransmit)) {
+        (void)polyhook::RemoveCallback(hook, CallbackType::Post, FilterTransmit);
+        if (polyhook::IsCallbackRegistered(hook, CallbackType::Post, FilterTransmit)) {
+            return false;
+        }
+    }
+    g_transmitListening = false;
+    return true;
+}
+
 bool EnsureTransmitHooks() {
     if (g_transmitListening && g_deletedListening && g_mapHookAttached) {
         return true;
@@ -203,17 +278,26 @@ bool EnsureTransmitHooks() {
         return false;
     }
     g_gameThread = std::this_thread::get_id();
-    auto mapEnd = &INetworkServerService::DisconnectGameNow;
-    const auto mapHook = polyhook::FindVirtual2(g_network, reinterpret_cast<void*&>(mapEnd));
-    if (!mapHook || !polyhook::AddCallback(mapHook, CallbackType::Pre, BeforeMapEnd)) {
-        return false;
+    if (!g_mapHookAttached) {
+        auto mapEnd = &INetworkServerService::DisconnectGameNow;
+        const auto mapHook = polyhook::FindVirtual2(g_network, reinterpret_cast<void*&>(mapEnd));
+        if (!mapHook || !polyhook::AddCallback(mapHook, CallbackType::Pre, BeforeMapEnd)) {
+            return false;
+        }
+        g_mapHookAttached = true;
     }
-    g_mapHookAttached = true;
-
-    s2sdk::OnServerCheckTransmit_Register(FilterTransmit);
-    g_transmitListening = true;
-    s2sdk::OnEntityDeleted_Register(EntityDeleted);
-    g_deletedListening = true;
+    if (!g_transmitListening) {
+        auto checkTransmit = &ISource2GameEntities::CheckTransmit;
+        const auto transmitHook = polyhook::FindVirtual2(g_gameEntities, reinterpret_cast<void*&>(checkTransmit));
+        if (!transmitHook || !polyhook::AddCallback(transmitHook, CallbackType::Post, FilterTransmit)) {
+            return false;
+        }
+        g_transmitListening = true;
+    }
+    if (!g_deletedListening) {
+        s2sdk::OnEntityDeleted_Register(EntityDeleted);
+        g_deletedListening = true;
+    }
     return true;
 }
 
@@ -263,23 +347,21 @@ bool ShutdownSilhouetteGlow() noexcept {
                 disableClean = false;
             }
         }
-        if (g_transmitListening && __s2sdk_OnServerCheckTransmit_Unregister) {
-            s2sdk::OnServerCheckTransmit_Unregister(FilterTransmit);
-            g_transmitListening = false;
-        }
+        const bool transmitClean = DetachTransmitHook();
         if (g_deletedListening && __s2sdk_OnEntityDeleted_Unregister) {
             s2sdk::OnEntityDeleted_Unregister(EntityDeleted);
             g_deletedListening = false;
         }
         const bool mapClean = DetachMapHook();
-        if (!g_transmitListening && !g_deletedListening && mapClean) {
+        if (transmitClean && !g_deletedListening && mapClean) {
             const std::lock_guard lock(g_transmitMutex);
             g_table.ClearAll();
             g_network = nullptr;
+            g_gameEntities = nullptr;
             g_finishSnapshots = nullptr;
             g_setTransmitState = nullptr;
         }
-        return disableClean && !g_transmitListening && !g_deletedListening && mapClean;
+        return disableClean && transmitClean && !g_deletedListening && mapClean;
     } catch (...) {
         return false;
     }

@@ -4,6 +4,7 @@
 #pragma once
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdint>
 #include <initializer_list>
@@ -17,6 +18,68 @@ inline constexpr std::uint64_t kAssistDuckBit = 1ULL << 2;
 inline constexpr std::uint64_t kAssistPrimaryBit = 1ULL << 0;
 inline constexpr std::uint64_t kAssistSecondaryBit = 1ULL << 11;
 inline constexpr std::uint64_t kAssistAllowedButtons = kAssistPrimaryBit | kAssistDuckBit | kAssistSecondaryBit;
+inline constexpr std::int32_t kGeFireBulletsMessageId = 452;
+
+constexpr bool IsSynthesizedPrimaryAttack(std::uint64_t rawButtons,
+                                            std::uint64_t suppressedMask,
+                                            std::uint32_t assistFlags,
+                                            std::uint64_t injectButtons,
+                                            std::uint64_t clearButtons) noexcept {
+    return (rawButtons & kAssistPrimaryBit) == 0 &&
+           (suppressedMask & kAssistPrimaryBit) == 0 &&
+           (assistFlags & kAssistApplyButtons) != 0 &&
+           (injectButtons & kAssistPrimaryBit) != 0 &&
+           (clearButtons & kAssistPrimaryBit) == 0;
+}
+
+inline void RestoreFireBulletsRecipient(std::int32_t shooterSlot,
+                                        std::int32_t& clientCount,
+                                        std::uint64_t& clientMask) noexcept {
+    if (shooterSlot < 0 || shooterSlot >= 64) {
+        return;
+    }
+    clientMask |= (std::uint64_t{1} << static_cast<unsigned>(shooterSlot));
+    if (clientCount >= 0 && clientCount <= shooterSlot) {
+        clientCount = shooterSlot + 1;
+    }
+}
+
+class SynthesizedAttackScopeStack {
+public:
+    static constexpr int kCapacity = 8;
+
+    void Push(std::int32_t slot) noexcept {
+        if (depth_ < kCapacity) {
+            slots_[static_cast<std::size_t>(depth_)] = slot;
+        }
+        ++depth_;
+    }
+
+    void Pop() noexcept {
+        if (depth_ > 0) {
+            --depth_;
+        }
+    }
+
+    void SetTop(std::int32_t slot) noexcept {
+        if (depth_ > 0 && depth_ <= kCapacity) {
+            slots_[static_cast<std::size_t>(depth_ - 1)] = slot;
+        }
+    }
+
+    std::int32_t ActiveSlot() const noexcept {
+        if (depth_ <= 0 || depth_ > kCapacity) {
+            return -1;
+        }
+        return slots_[static_cast<std::size_t>(depth_ - 1)];
+    }
+
+    bool Empty() const noexcept { return depth_ == 0; }
+
+private:
+    std::array<std::int32_t, kCapacity> slots_{};
+    int depth_{0};
+};
 
 inline float NormalizeYaw(float deg) noexcept {
     if (!std::isfinite(deg)) return 0.0f;

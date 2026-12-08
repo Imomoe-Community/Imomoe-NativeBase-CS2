@@ -10,6 +10,30 @@
 
 namespace funrounds::native::silhouette_glow {
 
+inline constexpr std::int32_t kMaxTransmitEdicts = 16384;
+
+constexpr bool IsActiveNetworkableIndex(const std::uint16_t* indices, std::size_t count,
+                                        std::int32_t entityIndex) noexcept {
+    if (entityIndex < 0 || entityIndex >= kMaxTransmitEdicts || !indices || count == 0) {
+        return false;
+    }
+    const auto target = static_cast<std::uint16_t>(entityIndex);
+    for (std::size_t i = 0; i < count; ++i) {
+        if (indices[i] == target) {
+            return true;
+        }
+    }
+    return false;
+}
+
+constexpr bool CanForceCrossPvsEntity(bool unionAlreadySet, const std::uint16_t* indices,
+                                      std::size_t count, std::int32_t entityIndex) noexcept {
+    if (entityIndex < 0 || entityIndex >= kMaxTransmitEdicts) {
+        return false;
+    }
+    return unionAlreadySet || IsActiveNetworkableIndex(indices, count, entityIndex);
+}
+
 struct GlowConfig {
     bool enabled{};
     std::uint32_t rgba{};
