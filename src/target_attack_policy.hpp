@@ -9,10 +9,17 @@ namespace funrounds::native::detail {
 
 using BlockAttack = bool (*)(std::int32_t pawn);
 using AttackInputFilter = std::uint64_t (*)(std::int32_t pawn, std::uint64_t rawButtons);
+using CommandAssist = std::uint32_t (*)(std::int32_t pawnHandle,
+                                        std::uint64_t rawButtons,
+                                        std::uint64_t suppressedAttackMask,
+                                        float& pitch,
+                                        float& yaw,
+                                        std::uint64_t& outInjectButtons,
+                                        std::uint64_t& outClearButtons);
 
 class AttackPolicies {
 public:
-    explicit operator bool() const noexcept { return block_ || filter_; }
+    explicit operator bool() const noexcept { return block_ || filter_ || assist_; }
 
     template <typename Attach, typename Detach>
     bool SetBlock(BlockAttack next, Attach attach, Detach detach) {
@@ -23,6 +30,13 @@ public:
     bool SetFilter(AttackInputFilter next, Attach attach, Detach detach) {
         return Set(filter_, next, attach, detach);
     }
+
+    template <typename Attach, typename Detach>
+    bool SetAssist(CommandAssist next, Attach attach, Detach detach) {
+        return Set(assist_, next, attach, detach);
+    }
+
+    CommandAssist Assist() const noexcept { return assist_; }
 
     std::uint64_t SuppressionMask(std::int32_t pawn, std::uint64_t rawButtons,
                                   std::uint64_t attackBits) const {
@@ -47,6 +61,7 @@ private:
 
     BlockAttack block_{};
     AttackInputFilter filter_{};
+    CommandAssist assist_{};
 };
 
 // CInButtonState encodes active, changed, and scroll in words 0, 1, and 2.

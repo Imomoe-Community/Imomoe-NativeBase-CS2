@@ -26,7 +26,7 @@ if(FUNROUNDS_NATIVE_BOUNDARY_TESTS_ONLY OR FUNROUNDS_NATIVE_BUILD_TESTS)
                           team_flash_policy_test reload_sync_policy_test attack_input_filter_test
                           ghost_visibility_policy_test ghost_radar_policy_test bighead_policy_test
                           detour_slot_test standard_grenade_policy_test hud_lease_test custom_hud_menu_test
-                          silhouette_glow_policy_test)
+                          silhouette_glow_policy_test assist_command_policy_test)
         add_executable(${test} "${CMAKE_CURRENT_SOURCE_DIR}/tests/${test}.cpp")
         target_include_directories(${test} PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
         target_compile_features(${test} PRIVATE cxx_std_23)
@@ -176,6 +176,7 @@ add_library(imomoe-native-base SHARED
     src/standard_grenade.cpp
     src/world_item.cpp
     src/movement_trace.cpp
+    src/assist_trace.cpp
     "${FUNROUNDS_PLUGIFY_INCLUDE_DIR}/polyhook/polyhook.cpp"
     "${FUNROUNDS_S2SDK_GENERATED_INCLUDE_DIR}/s2sdk/s2sdk.cpp"
 )

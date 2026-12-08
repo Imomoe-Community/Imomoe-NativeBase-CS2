@@ -1428,6 +1428,67 @@
         { "name": "entityHandle", "type": "int32", "ref": false }
       ],
       "retType": { "type": "bool" }
+    },
+    {
+      "name": "HasEyeTargetTraceSupport",
+      "funcName": "HasEyeTargetTraceSupport",
+      "group": "Assist",
+      "description": "Reports whether CNavPhysicsInterface eye-line target tracing is available.",
+      "paramTypes": [],
+      "retType": { "type": "bool" }
+    },
+    {
+      "name": "TraceEyeTarget",
+      "funcName": "TraceEyeTarget",
+      "group": "Assist",
+      "description": "Traces a MASK_SHOT eye line ignoring one optional pawn handle, returning first non-solid hit entity handle, hitgroup and fraction.",
+      "paramTypes": [
+        { "name": "ignorePawnHandle", "type": "int32", "ref": false },
+        { "name": "start", "type": "vec3", "ref": false },
+        { "name": "end", "type": "vec3", "ref": false },
+        { "name": "outHitHandle", "type": "int32", "ref": true },
+        { "name": "outHitGroup", "type": "int32", "ref": true },
+        { "name": "outFraction", "type": "float", "ref": true }
+      ],
+      "retType": { "type": "bool" }
+    },
+    {
+      "name": "HasSmokeLineOfSightSupport",
+      "funcName": "HasSmokeLineOfSightSupport",
+      "group": "Assist",
+      "description": "Reports whether the native volumetric smoke density line query is available.",
+      "paramTypes": [],
+      "retType": { "type": "bool" }
+    },
+    {
+      "name": "IsLineBlockedBySmoke",
+      "funcName": "IsLineBlockedBySmoke",
+      "group": "Assist",
+      "description": "Returns true if volumetric smoke blocks line of sight between from and to (fails closed when unsupported or invalid).",
+      "paramTypes": [
+        { "name": "from", "type": "vec3", "ref": false },
+        { "name": "to", "type": "vec3", "ref": false }
+      ],
+      "retType": { "type": "bool" }
+    },
+    {
+      "name": "HasCommandAssistSupport",
+      "funcName": "HasCommandAssistSupport",
+      "group": "Assist",
+      "description": "Reports whether the RunPlayerCommand pre assist callback bridge is available.",
+      "paramTypes": [],
+      "retType": { "type": "bool" }
+    },
+    {
+      "name": "SetCommandAssistCallback",
+      "funcName": "SetCommandAssistCallback",
+      "group": "Assist",
+      "description": "Registers a game-thread callback during RunPlayerCommand Pre after AttackPolicies suppression; returns action flags.",
+      "paramTypes": [
+        { "name": "enabled", "type": "bool", "ref": false },
+        { "name": "callback", "type": "function", "prototype": "CommandAssistCallback", "ref": false }
+      ],
+      "retType": { "type": "bool" }
     }
   ],
   "prototypes": [
@@ -1674,6 +1735,21 @@
         { "name": "weaponHandle", "type": "int32" }
       ],
       "retType": { "type": "void" }
+    },
+    {
+      "name": "CommandAssistCallback",
+      "funcName": "CommandAssistCallback",
+      "description": "Synchronous pre-command assist decision for one live player pawn after suppression masks are computed.",
+      "paramTypes": [
+        { "name": "pawnHandle", "type": "int32", "ref": false },
+        { "name": "rawButtons", "type": "uint64", "ref": false },
+        { "name": "suppressedAttackMask", "type": "uint64", "ref": false },
+        { "name": "pitch", "type": "float", "ref": true },
+        { "name": "yaw", "type": "float", "ref": true },
+        { "name": "outInjectButtons", "type": "uint64", "ref": true },
+        { "name": "outClearButtons", "type": "uint64", "ref": true }
+      ],
+      "retType": { "type": "uint32" }
     }
   ]
 }

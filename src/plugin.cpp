@@ -6,6 +6,7 @@
 #include <plugin_export.h>
 
 #include "airmove.hpp"
+#include "assist_trace.hpp"
 #include "burn.hpp"
 #include "c4_access.hpp"
 #include "chrono_attack.hpp"
@@ -96,6 +97,7 @@ public:
             const bool damageClean = funrounds::native::detail::ShutdownDamage();
             const bool attackClean = funrounds::native::detail::ShutdownTargetAttack();
             const bool inputFilterClean = funrounds::native::detail::ShutdownAttackInputFilter();
+            const bool commandAssistClean = funrounds::native::detail::ShutdownCommandAssist();
             const bool commandClean = funrounds::native::detail::ShutdownNativeWeaponCommand();
             const bool chronoClean = funrounds::native::detail::ShutdownChronoAttack();
             const bool c4Clean = funrounds::native::detail::ShutdownC4Access();
@@ -124,7 +126,7 @@ public:
 #else
             constexpr bool probeClean = true;
 #endif
-            if (!hudClean || !damageClean || !attackClean || !inputFilterClean || !commandClean || !chronoClean || !c4Clean || !bigHeadClean || !suicideClean || !recoilImpulseClean || !reloadSyncClean || !fireRainClean || !standardGrenadesClean || !touchClean || !airMoveClean || !groundReverseClean || !ghostRadarClean ||
+            if (!hudClean || !damageClean || !attackClean || !inputFilterClean || !commandAssistClean || !commandClean || !chronoClean || !c4Clean || !bigHeadClean || !suicideClean || !recoilImpulseClean || !reloadSyncClean || !fireRainClean || !standardGrenadesClean || !touchClean || !airMoveClean || !groundReverseClean || !ghostRadarClean ||
                 !ghostVisibilityClean || !privateVolumesClean || !silhouetteGlowClean || !poseMoveClean || !playerPoliciesClean || !teamFlashClean ||
                 !interactionsClean || !thirdPersonClean || !worldItemClean || !probeClean) {
                 return plg::PluginResult{"Native hook cleanup could not be verified"};
@@ -133,6 +135,7 @@ public:
             funrounds::native::detail::ResetRecoilImpulseMetadata();
             funrounds::native::detail::ResetCollisionSchema();
             funrounds::native::detail::ResetMovementTraceMetadata();
+            funrounds::native::detail::ResetAssistTraceMetadata();
             funrounds::native::detail::ShutdownEngine();
             return {};
         } catch (...) {

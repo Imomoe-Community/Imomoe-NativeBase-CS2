@@ -12,6 +12,7 @@
 #include <plugin_export.h>
 #include <polyhook/polyhook.hpp>
 
+#include "assist_command_policy.hpp"
 #include "detour_slot.hpp"
 #include "engine.hpp"
 #include "entity_handle.hpp"
@@ -61,6 +62,22 @@ Result FilterAttack(polyhook::HookHandle, polyhook::ParametersHandle args, std::
         const auto raw = RawAttackButtons(*cmd, attack);
         const auto mask = attackPolicies.SuppressionMask(handle, raw, attack);
         if (mask) StripAttackButtons(*cmd, mask, IN_ATTACK, IN_ATTACK2);
+        if (const auto assist = attackPolicies.Assist(); assist && cmd->has_base()) {
+            float pitch = cmd->base().has_viewangles() ? cmd->base().viewangles().x() : 0.0f;
+            float yaw = cmd->base().has_viewangles() ? cmd->base().viewangles().y() : 0.0f;
+            std::uint64_t injectButtons = 0;
+            std::uint64_t clearButtons = 0;
+            const auto flags = assist(handle, raw, mask, pitch, yaw, injectButtons, clearButtons);
+            if ((flags & kAssistApplyButtons) != 0 && (injectButtons != 0 || clearButtons != 0)) {
+                ApplyAssistButtons(*cmd, injectButtons, clearButtons, mask, IN_ATTACK, IN_ATTACK2);
+            }
+            if ((flags & kAssistApplyAngles) != 0) {
+                ApplyAssistAngles(*cmd, pitch, yaw, (flags & kAssistMovementFix) != 0);
+            }
+            if (mask != 0 && (flags & kAssistApplyButtons) != 0) {
+                StripAttackButtons(*cmd, mask, IN_ATTACK, IN_ATTACK2);
+            }
+        }
     } catch (...) {
         // A command callback cannot unwind through the engine.
     }
@@ -155,6 +172,14 @@ bool ShutdownAttackInputFilter() noexcept {
     }
 }
 
+bool ShutdownCommandAssist() noexcept {
+    try {
+        return attackPolicies.SetAssist(nullptr, AttachAttackFilter, DetachAttackFilter);
+    } catch (...) {
+        return false;
+    }
+}
+
 bool HasNativeWeaponCommand() noexcept {
     try {
         if (currentCommandOffset > 0) return true;
@@ -211,6 +236,21 @@ extern "C" PLUGIN_API bool SetAttackInputFilterCallback(
         using namespace funrounds::native::detail;
         return enabled ? callback && attackPolicies.SetFilter(callback, AttachAttackFilter, DetachAttackFilter)
                        : ShutdownAttackInputFilter();
+    } catch (...) {
+        return false;
+    }
+}
+
+extern "C" PLUGIN_API bool HasCommandAssistSupport() noexcept {
+    return HasTargetAttackSupport();
+}
+
+extern "C" PLUGIN_API bool SetCommandAssistCallback(
+    bool enabled, funrounds::native::detail::CommandAssist callback) noexcept {
+    try {
+        using namespace funrounds::native::detail;
+        return enabled ? callback && attackPolicies.SetAssist(callback, AttachAttackFilter, DetachAttackFilter)
+                       : ShutdownCommandAssist();
     } catch (...) {
         return false;
     }
