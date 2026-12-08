@@ -25,7 +25,8 @@ if(FUNROUNDS_NATIVE_BOUNDARY_TESTS_ONLY OR FUNROUNDS_NATIVE_BUILD_TESTS)
     foreach(test IN ITEMS funrounds_native_boundary_test airmove_test recoil_impulse_policy_test
                           team_flash_policy_test reload_sync_policy_test attack_input_filter_test
                           ghost_visibility_policy_test ghost_radar_policy_test bighead_policy_test
-                          detour_slot_test standard_grenade_policy_test hud_lease_test custom_hud_menu_test)
+                          detour_slot_test standard_grenade_policy_test hud_lease_test custom_hud_menu_test
+                          silhouette_glow_policy_test)
         add_executable(${test} "${CMAKE_CURRENT_SOURCE_DIR}/tests/${test}.cpp")
         target_include_directories(${test} PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
         target_compile_features(${test} PRIVATE cxx_std_23)
@@ -167,6 +168,7 @@ add_library(imomoe-native-base SHARED
     src/private_volume.cpp
     src/custom_hud.cpp
     src/custom_hud_menu.cpp
+    src/silhouette_glow.cpp
     src/interactions.cpp
     src/random_spawn.cpp
     src/reload_sync.cpp
