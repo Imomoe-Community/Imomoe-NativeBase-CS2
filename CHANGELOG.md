@@ -8,6 +8,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [0.8.0] - 2026-12-08
+
+- **投射物爆头射线 / Projectile head trace:** 新增 `HasProjectileHeadTrace()` 与 `TraceProjectileHeadHit(...)`，支持飞刀直击等非子弹实体的头部射线命中判定。 / Adds `HasProjectileHeadTrace()` and `TraceProjectileHeadHit(...)` for projectile head-hit ray tracing.
+- **轮廓描边与逐观者跨 PVS 传输隔离 / Silhouette glow & per-viewer cross-PVS transmit filtering:** 新增 `HasEntityGlowSupport()`、`SetEntityGlow(...)`、`HasEntityViewerTransmitSupport()`、`SetEntityViewerTransmitTable(...)` 与 `RetireEntityViewerTransmit(...)`，在 `CheckTransmit` 后同步 `unionTransmitEdicts` 以稳定跨 PVS 强制传输，并在实体已销毁时清理过期传输规则。 / Adds outline glow and per-viewer cross-PVS transmit filtering (`unionTransmitEdicts` sync, `RetireEntityViewerTransmit` stale-handle cleanup).
+- **指令辅助与视线/烟雾探测 / Command assist, eye-target & smoke LOS probes:** 新增 `HasCommandAssistSupport()`、`SetCommandAssistCallback(...)`、`HasEyeTargetTraceSupport()`、`TraceEyeTarget(...)`、`HasSmokeLineOfSightSupport()` 与 `IsLineBlockedBySmoke(...)`；支持基于 `RunPlayerCommand` 的视角修正（含双轴子 Tick 模拟移动旋转）与自动击发合成，并在 `PostEventAbstract`（`GE_FireBullets`）补全第一人称枪声接收者以还原合成开火声效。 / Adds command assist callbacks (with two-axis subtick analog movement rotation and `GE_FireBullets` first-person gunshot restoration), eye-target ray tracing, and smoke line-of-sight checks.
+
 ## [0.7.2] - 2026-12-07
 
 - **全员自定义 HUD / Connection-scoped HUD:** 新增 `HudOpenConnection(owner, slot, layoutResource)`，创建按连接与地图隔离、跨越死亡/重生/换队和接管 BOT 保留的非捕获 HUD 布局，供全员回合信息卡等面板使用。 / Adds `HudOpenConnection(owner, slot, layoutResource)` for uncaptured connection-scoped layouts that survive death, respawn, team switches, and bot takeover.

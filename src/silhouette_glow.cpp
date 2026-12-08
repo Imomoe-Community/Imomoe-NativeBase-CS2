@@ -461,6 +461,11 @@ extern "C" PLUGIN_API bool RetireEntityViewerTransmit(std::int32_t entityHandle)
             return false;
         }
         const std::lock_guard lock(g_transmitMutex);
+        auto* entity = EntityFromHandle(entityHandle);
+        if (!entity || HandleFromEntity(entity) != entityHandle) {
+            (void)g_table.EraseDeleted(entityHandle);
+            return true;
+        }
         g_table.Retire(entityHandle);
         return true;
     } catch (...) {

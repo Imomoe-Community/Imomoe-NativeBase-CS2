@@ -211,8 +211,8 @@ void ApplyAssistAngles(Command& cmd, float pitch, float yaw, bool applyMovementF
             float nf = step.analog_forward_delta();
             float nl = step.analog_left_delta();
             RotateMoveForYawDelta(nf, nl, oldYaw, normYaw, nf, nl);
-            if (step.has_analog_forward_delta()) step.set_analog_forward_delta(nf);
-            if (step.has_analog_left_delta()) step.set_analog_left_delta(nl);
+            step.set_analog_forward_delta(nf);
+            step.set_analog_left_delta(nl);
         }
     }
 

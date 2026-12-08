@@ -81,8 +81,14 @@ struct Step {
     bool has_analog_left_delta() const { return hasAnalogLeft; }
     float analog_forward_delta() const { return analogFwd; }
     float analog_left_delta() const { return analogLeft; }
-    void set_analog_forward_delta(float v) { analogFwd = v; }
-    void set_analog_left_delta(float v) { analogLeft = v; }
+    void set_analog_forward_delta(float v) {
+        hasAnalogFwd = true;
+        analogFwd = v;
+    }
+    void set_analog_left_delta(float v) {
+        hasAnalogLeft = true;
+        analogLeft = v;
+    }
 };
 
 struct Base {
@@ -150,6 +156,22 @@ int main() {
         float nl = 0.0f;
         RotateMoveForYawDelta(1.0f, 0.0f, 0.0f, 90.0f, nf, nl);
         Check(Near(nf, 0.0f) && Near(nl, -1.0f), "0->90 yaw turns forwardmove=+1 into leftmove=-1");
+
+        Command cmd{};
+        cmd.payload.angles.vy = 0.0f;
+        cmd.payload.fwd = 1.0f;
+        cmd.payload.left = 0.0f;
+        Step forwardOnly{};
+        forwardOnly.hasAnalogFwd = true;
+        forwardOnly.analogFwd = 1.0f;
+        forwardOnly.hasAnalogLeft = false;
+        forwardOnly.analogLeft = 0.0f;
+        cmd.payload.steps.push_back(forwardOnly);
+        ApplyAssistAngles(cmd, 0.0f, 90.0f, true);
+        Check(cmd.payload.steps[0].hasAnalogFwd && cmd.payload.steps[0].hasAnalogLeft,
+              "0->90 yaw populates both subtick analog axes even when only forward was set");
+        Check(Near(cmd.payload.steps[0].analogFwd, 0.0f) && Near(cmd.payload.steps[0].analogLeft, -1.0f),
+              "0->90 yaw rotates single-axis subtick forward delta into left delta");
 
         RotateMoveForYawDelta(0.0f, 1.0f, 0.0f, 90.0f, nf, nl);
         Check(Near(nf, 1.0f) && Near(nl, 0.0f), "0->90 yaw turns leftmove=+1 into forwardmove=+1");
