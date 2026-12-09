@@ -377,6 +377,53 @@
         "library": "server",
         "win64": "48 8B C4 57 48 81 EC 70 01 00 00 83 B9 F0 0F 00 00 00 48 8B F9 0F 85 4A 02 00 00 48 89 58 08 48 89 70 18 E8 ? ? ? ? 48 8B D8 48 85 C0 74 10 48 8B C8 E8 ? ? ? ? 48 8B CB E8 ? ? ? ? F3 0F 10 87 AC 15 00 00 0F 2E 05 ? ? ? ? 7A",
         "linuxsteamrt64": "55 48 89 E5 41 57 41 56 41 55 41 54 53 48 89 FB 48 81 EC 68 01 00 00 E8 ? ? ? ? 48 85 C0 74 13 49 89 C4 48 89 C7 E8 ? ? ? ? 4C 89 E7 E8 ? ? ? ? F3 0F 10 0D ? ? ? ? 0F 2E 8B 74"
+      },
+      // Per-player weapon_accuracy_nospread evaluation inside CCSWeaponBase::GetInaccuracy.
+      "FunRounds::WeaponGetInaccuracy": {
+        "library": "server",
+        "win64": "48 89 5C 24 10 55 56 57 48 81 EC B0 00 00 00 44 0F 29 84 24",
+        "linuxsteamrt64": "55 48 89 E5 41 57 41 56 41 55 49 89 D5 41 54 49 89 F4 53 48 89 FB 48 83 EC 48 E8"
+      },
+      "FunRounds::WeaponNoSpreadConVarLoad": {
+        "library": "server",
+        "win64": "48 8B 05 ?? ?? ?? ?? 80 78 58 00 0F 85 ?? ?? ?? ?? 48 8B 07",
+        "linuxsteamrt64": "48 8B 05 ?? ?? ?? ?? 66 0F EF C0 80 78 58 00 75"
+      },
+      // Per-player movement ConVar loads scoped to CCSPlayer_MovementServices::ProcessMovement.
+      "FunRounds::EnableBunnyhoppingConVarLoad": {
+        "library": "server",
+        "win64": "48 8B 05 ?? ?? ?? ?? 80 78 58 00 75 61 0F 29 74",
+        "linuxsteamrt64": "48 8B 05 ?? ?? ?? ?? 48 8B 7B 08 80 78 58 00 75 76"
+      },
+      "FunRounds::AccelUseWeaponSpeedConVarLoad": {
+        "library": "server",
+        "win64": "48 8B 05 ?? ?? ?? ?? 40 32 ED F3 44 0F 10 0D ?? ?? ?? ?? 45 0F 28 D1",
+        "linuxsteamrt64": "48 8B 05 ?? ?? ?? ?? 48 85 FF 41 0F 95 C6 44 22"
+      },
+      "FunRounds::StaminaMaxConVarLoad": {
+        "library": "server",
+        "win64": "48 8D 0D ?? ?? ?? ?? E8 ?? ?? ?? ?? 48 8B B3 C0",
+        "linuxsteamrt64": "48 8B 05 ?? ?? ?? ?? F3 0F 10 58 58 F3 0F 5D D8"
+      },
+      "FunRounds::StaminaJumpCostConVarLoad": {
+        "library": "server",
+        "win64": "48 8D 0D ?? ?? ?? ?? F3 0F 11 45 67 44 89 6D 77",
+        "linuxsteamrt64": "48 8B 05 ?? ?? ?? ?? F3 41 0F 11 84 24 EC 00 00"
+      },
+      "FunRounds::StaminaLandCostConVarLoad": {
+        "library": "server",
+        "win64": "48 8D 0D ?? ?? ?? ?? F3 0F 11 84 24 A0 00 00 00",
+        "linuxsteamrt64": "48 8B 05 ?? ?? ?? ?? 0F 28 C8 66 0F EF C0 4C 8B"
+      },
+      "FunRounds::AccelerateConVarLoad": {
+        "library": "server",
+        "win64": "48 8B 05 ?? ?? ?? ?? F3 0F 5D D9 48 8B D3 48 8B",
+        "linuxsteamrt64": "48 8D 05 ?? ?? ?? ?? 48 8B 40 08 F3 0F 59 48 58"
+      },
+      "FunRounds::FrictionConVarLoad": {
+        "library": "server",
+        "win64": "48 8B 05 ?? ?? ?? ?? 44 0F 29 44 24 70 F3 44 0F",
+        "linuxsteamrt64": "48 8D 05 ?? ?? ?? ?? 49 8B 7C 24 38 48 8B 40 08"
       }
     },
     "Offsets": {

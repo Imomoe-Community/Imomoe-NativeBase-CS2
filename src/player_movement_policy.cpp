@@ -6,6 +6,7 @@
 #include <array>
 #include <cstdint>
 #include <cstring>
+#include <optional>
 #include <thread>
 
 #include <entity2/entityinstance.h>
@@ -18,13 +19,20 @@
 #include "detour_slot.hpp"
 #include "engine.hpp"
 #include "entity_handle.hpp"
+#include "player_convar_policy.hpp"
 
 namespace funrounds::native::detail {
 namespace {
 
 using Eligibility = bool (*)(std::int32_t, std::int32_t, std::int32_t);
+using NoSpreadQuery = std::int32_t (*)(std::int32_t, std::int32_t, std::int32_t);
+using MovementConVarQuery = std::uint32_t (*)(
+    std::int32_t, std::int32_t, std::int32_t,
+    bool&, bool&, float&, float&, float&, float&, float&);
 using Phase = polyhook::CallbackType;
 using Result = polyhook::ResultType;
+
+constexpr std::size_t kMovementConVarCount = 7;
 
 struct Hook {
     void* entry{};
@@ -33,10 +41,14 @@ struct Hook {
 };
 
 struct State {
-    Hook permission{}, movement{}, legacyJump{}, modernJump{};
-    SchemaField freeze{}, movementOwner{}, controller{}, legacyContext{}, modernContext{};
+    Hook permission{}, movement{}, legacyJump{}, modernJump{}, weaponNoSpread{}, movementConVars{};
+    SchemaField freeze{}, movementOwner{}, controller{}, ownerEntity{}, legacyContext{}, modernContext{};
     ConVarData** jumpRef{};
+    ConVarData** noSpreadRef{};
+    std::array<ConVarData**, kMovementConVarCount> movementConVarRefs{};
     Eligibility freezeEligible{}, jumpEligible{};
+    NoSpreadQuery noSpreadQuery{};
+    MovementConVarQuery movementConVarQuery{};
     std::thread::id gameThread{};
 } g_state;
 
@@ -76,8 +88,9 @@ std::byte* MovementPawn(std::byte* services) {
     return reinterpret_cast<std::byte*>(chain->GetObject());
 }
 
-bool Eligible(std::byte* pawn, Eligibility eligible) {
-    if (!pawn || !eligible) return false;
+bool ResolvePlayerIdentity(std::byte* pawn, std::int32_t& outSlot, std::int32_t& outPawnHandle,
+                           std::int32_t& outControllerHandle) {
+    if (!pawn) return false;
     const auto pawnHandle = HandleFromEntity(pawn);
     if (!IsPlayerPawn(pawnHandle)) return false;
     std::uint32_t owner{};
@@ -86,9 +99,20 @@ bool Eligible(std::byte* pawn, Eligibility eligible) {
     auto* controller = static_cast<CEntityInstance*>(EntityFromHandle(controllerHandle));
     if (!controller) return false;
     const auto slot = controller->GetRefEHandle().GetEntryIndex() - 1;
-    return slot >= 0 && slot < s2sdk::GetMaxClients() && s2sdk::IsClientInGame(slot) &&
-        s2sdk::PlayerSlotToEntHandle(slot) == controllerHandle && s2sdk::GetClientPawn(slot) == pawn &&
-        eligible(slot, pawnHandle, controllerHandle);
+    if (slot < 0 || slot >= s2sdk::GetMaxClients() || !s2sdk::IsClientInGame(slot) ||
+        s2sdk::PlayerSlotToEntHandle(slot) != controllerHandle || s2sdk::GetClientPawn(slot) != pawn) {
+        return false;
+    }
+    outSlot = slot;
+    outPawnHandle = pawnHandle;
+    outControllerHandle = controllerHandle;
+    return true;
+}
+
+bool Eligible(std::byte* pawn, Eligibility eligible) {
+    std::int32_t slot{}, pawnHandle{}, controllerHandle{};
+    return eligible && ResolvePlayerIdentity(pawn, slot, pawnHandle, controllerHandle) &&
+           eligible(slot, pawnHandle, controllerHandle);
 }
 
 template <bool Movement>
@@ -158,7 +182,7 @@ bool Install(Hook& hook) {
             return polyhook::HookDetour(hook.entry, T::Bool, {T::Pointer}, -1, "FunRounds::PlayerFreezePermission");
         }
     };
-    return slot.Acquire(hook.entry, create) && slot.Add(Phase::Post, FreezeGate<Movement>) && slot.Add(Phase::Pre, FreezeGate<Movement>);
+    return slot.Acquire(hook.entry, create, Movement) && slot.Add(Phase::Post, FreezeGate<Movement>) && slot.Add(Phase::Pre, FreezeGate<Movement>);
 }
 
 bool SetFreeze(bool active, Eligibility eligibility) {
@@ -295,12 +319,275 @@ bool SetJump(bool active, Eligibility eligibility) {
     return true;
 }
 
+ConVarData** ResolveConVarSlot(SignatureKey key, EConVarType expectedType, const char* expectedName) {
+    const auto* instruction = ProbeSignature(key);
+    if (!instruction) return nullptr;
+    auto** ref = static_cast<ConVarData**>(DecodeConVarRefAddress(instruction));
+    const auto* data = ref ? *ref : nullptr;
+    if (!data || data->GetType() != expectedType || !data->GetName() || std::strcmp(data->GetName(), expectedName) != 0) {
+        InvalidGamedata(key.name());
+        return nullptr;
+    }
+    return ref;
+}
+
+struct ConVarSlotSwap {
+    alignas(ConVarData) std::array<std::byte, kConVarFloatViewSize> view{};
+    ConVarData* original{};
+    ConVarData* written{};
+};
+
+void RestoreSlot(ConVarData** slotRef, ConVarSlotSwap& swap) noexcept {
+    if (!swap.original) return;
+    if (slotRef && *slotRef == swap.written) {
+        *slotRef = swap.original;
+    }
+    swap.original = nullptr;
+    swap.written = nullptr;
+}
+
+bool SwapBoolSlot(ConVarData** slotRef, bool targetValue, ConVarSlotSwap& swap) noexcept {
+    auto* original = slotRef ? *slotRef : nullptr;
+    if (!original) return false;
+    const auto targetByte = targetValue ? std::byte{1} : std::byte{0};
+    if (reinterpret_cast<const std::byte*>(original)[kConVarValueOffset] == targetByte) {
+        return false;
+    }
+    std::memcpy(swap.view.data(), original, kConVarBoolViewSize);
+    swap.view[kConVarValueOffset] = targetByte;
+    auto* written = reinterpret_cast<ConVarData*>(swap.view.data());
+    swap.original = original;
+    swap.written = written;
+    *slotRef = written;
+    return true;
+}
+
+bool SwapFloatSlot(ConVarData** slotRef, float targetValue, ConVarSlotSwap& swap) noexcept {
+    auto* original = slotRef ? *slotRef : nullptr;
+    if (!original || !ValidNonNegativeFloat(targetValue)) return false;
+    float currentValue{};
+    std::memcpy(&currentValue, reinterpret_cast<const std::byte*>(original) + kConVarValueOffset, sizeof(currentValue));
+    if (currentValue == targetValue) {
+        return false;
+    }
+    std::memcpy(swap.view.data(), original, kConVarFloatViewSize);
+    std::memcpy(swap.view.data() + kConVarValueOffset, &targetValue, sizeof(targetValue));
+    auto* written = reinterpret_cast<ConVarData*>(swap.view.data());
+    swap.original = original;
+    swap.written = written;
+    *slotRef = written;
+    return true;
+}
+
+struct NoSpreadFrame {
+    ConVarSlotSwap swap{};
+    unsigned nested{};
+};
+thread_local NoSpreadFrame g_noSpread;
+
+bool ResolveWeaponNoSpread() {
+    if (g_state.noSpreadRef) return true;
+    if (!ResolveActor() ||
+        !ResolveSchemaField("CBaseEntity", "m_hOwnerEntity", sizeof(std::uint32_t), g_state.ownerEntity)) {
+        return false;
+    }
+    g_state.weaponNoSpread.entry = ProbeSignature(SignatureKey{"FunRounds::WeaponGetInaccuracy"});
+    auto** slotRef = ResolveConVarSlot(SignatureKey{"FunRounds::WeaponNoSpreadConVarLoad"}, EConVarType_Bool, "weapon_accuracy_nospread");
+    if (!g_state.weaponNoSpread.entry || !slotRef) return false;
+    g_state.noSpreadRef = slotRef;
+    return true;
+}
+
+Result WeaponNoSpreadGate(polyhook::HookHandle, polyhook::ParametersHandle params, std::int32_t,
+                          polyhook::ReturnHandle, Phase phase) noexcept {
+    if (std::this_thread::get_id() != g_state.gameThread) return Result::Ignored;
+    if (phase == Phase::Post) {
+        if (g_noSpread.nested) {
+            --g_noSpread.nested;
+        } else {
+            RestoreSlot(g_state.noSpreadRef, g_noSpread.swap);
+        }
+        return Result::Ignored;
+    }
+    if (g_noSpread.swap.original) {
+        ++g_noSpread.nested;
+        return Result::Ignored;
+    }
+    try {
+        if (!params || !g_state.noSpreadQuery || !g_state.noSpreadRef) return Result::Ignored;
+        auto* weapon = static_cast<std::byte*>(polyhook::GetArgument<void*>(params, 0));
+        if (!weapon) return Result::Ignored;
+        std::uint32_t ownerBits{};
+        std::memcpy(&ownerBits, weapon + g_state.ownerEntity.offset, sizeof(ownerBits));
+        auto* pawn = static_cast<std::byte*>(EntityFromHandle(ToApiHandle(ownerBits)));
+        std::int32_t slot{}, pawnHandle{}, controllerHandle{};
+        if (!ResolvePlayerIdentity(pawn, slot, pawnHandle, controllerHandle)) return Result::Ignored;
+        const auto overrideValue = NormalizeTriStateBool(g_state.noSpreadQuery(slot, pawnHandle, controllerHandle));
+        if (overrideValue.has_value()) {
+            (void)SwapBoolSlot(g_state.noSpreadRef, *overrideValue, g_noSpread.swap);
+        }
+    } catch (...) {
+    }
+    return Result::Ignored;
+}
+
+bool ConfigureWeaponNoSpread(bool active) {
+    DetourSlot slot(g_state.weaponNoSpread.address, g_state.weaponNoSpread.handle);
+    if (!active) {
+        return slot.Remove(Phase::Pre, WeaponNoSpreadGate) &&
+               slot.Remove(Phase::Post, WeaponNoSpreadGate) && slot.Release();
+    }
+    using T = polyhook::DataType;
+    const auto create = [&] {
+        return polyhook::HookDetour(g_state.weaponNoSpread.entry, T::Float, {T::Pointer, T::Pointer, T::Pointer},
+                                    -1, "FunRounds::WeaponGetInaccuracy");
+    };
+    return slot.Acquire(g_state.weaponNoSpread.entry, create) &&
+           slot.Add(Phase::Post, WeaponNoSpreadGate) && slot.Add(Phase::Pre, WeaponNoSpreadGate);
+}
+
+bool DetachWeaponNoSpread() {
+    g_state.noSpreadQuery = nullptr;
+    if (g_noSpread.swap.original) return false;
+    return ConfigureWeaponNoSpread(false);
+}
+
+bool SetWeaponNoSpread(bool active, NoSpreadQuery query) {
+    if (!active) return (!g_state.noSpreadQuery || g_state.noSpreadQuery == query) && DetachWeaponNoSpread();
+    if (!query || !ResolveWeaponNoSpread()) return false;
+    if (g_state.noSpreadQuery) return g_state.noSpreadQuery == query;
+    g_state.gameThread = std::this_thread::get_id();
+    if (!ConfigureWeaponNoSpread(true)) {
+        (void)DetachWeaponNoSpread();
+        return false;
+    }
+    g_state.noSpreadQuery = query;
+    return true;
+}
+
+struct MovementConVarFrame {
+    std::array<ConVarSlotSwap, kMovementConVarCount> slots{};
+    bool active{};
+    unsigned nested{};
+};
+thread_local MovementConVarFrame g_movementConVars;
+
+bool ResolveMovementConVars() {
+    if (g_state.movementConVarRefs[0]) return true;
+    if (!ResolveActor()) return false;
+    auto* entry = ProbeSignature(SignatureKey{"FunRounds::PlayerFreezeProcessMovement"});
+    std::array<ConVarData**, kMovementConVarCount> refs{
+        ResolveConVarSlot(SignatureKey{"FunRounds::EnableBunnyhoppingConVarLoad"}, EConVarType_Bool, "sv_enablebunnyhopping"),
+        ResolveConVarSlot(SignatureKey{"FunRounds::AccelUseWeaponSpeedConVarLoad"}, EConVarType_Bool, "sv_accelerate_use_weapon_speed"),
+        ResolveConVarSlot(SignatureKey{"FunRounds::StaminaMaxConVarLoad"}, EConVarType_Float32, "sv_staminamax"),
+        ResolveConVarSlot(SignatureKey{"FunRounds::StaminaJumpCostConVarLoad"}, EConVarType_Float32, "sv_staminajumpcost"),
+        ResolveConVarSlot(SignatureKey{"FunRounds::StaminaLandCostConVarLoad"}, EConVarType_Float32, "sv_staminalandcost"),
+        ResolveConVarSlot(SignatureKey{"FunRounds::AccelerateConVarLoad"}, EConVarType_Float32, "sv_accelerate"),
+        ResolveConVarSlot(SignatureKey{"FunRounds::FrictionConVarLoad"}, EConVarType_Float32, "sv_friction"),
+    };
+    if (!entry) return false;
+    for (auto** ref : refs) {
+        if (!ref) return false;
+    }
+    g_state.movementConVars.entry = entry;
+    g_state.movementConVarRefs = refs;
+    return true;
+}
+
+Result MovementConVarGate(polyhook::HookHandle, polyhook::ParametersHandle params, std::int32_t,
+                          polyhook::ReturnHandle, Phase phase) noexcept {
+    if (std::this_thread::get_id() != g_state.gameThread) return Result::Ignored;
+    if (phase == Phase::Post) {
+        if (g_movementConVars.nested) {
+            --g_movementConVars.nested;
+        } else if (g_movementConVars.active) {
+            for (std::size_t i = kMovementConVarCount; i > 0; --i) {
+                const auto idx = i - 1;
+                RestoreSlot(g_state.movementConVarRefs[idx], g_movementConVars.slots[idx]);
+            }
+            g_movementConVars.active = false;
+        }
+        return Result::Ignored;
+    }
+    if (g_movementConVars.active) {
+        ++g_movementConVars.nested;
+        return Result::Ignored;
+    }
+    try {
+        if (!params || !g_state.movementConVarQuery || !g_state.movementConVarRefs[0]) return Result::Ignored;
+        auto* services = static_cast<std::byte*>(polyhook::GetArgument<void*>(params, 0));
+        std::int32_t slot{}, pawnHandle{}, controllerHandle{};
+        if (!ResolvePlayerIdentity(MovementPawn(services), slot, pawnHandle, controllerHandle)) return Result::Ignored;
+
+        bool enableBunnyhop = false;
+        bool accelUseWeaponSpeed = false;
+        float staminaMax = 0.0F;
+        float staminaJumpCost = 0.0F;
+        float staminaLandCost = 0.0F;
+        float accelerate = 0.0F;
+        float friction = 0.0F;
+        const auto mask = g_state.movementConVarQuery(
+            slot, pawnHandle, controllerHandle,
+            enableBunnyhop, accelUseWeaponSpeed, staminaMax, staminaJumpCost, staminaLandCost, accelerate, friction);
+        if ((mask & kAllMovementConVarBits) == 0) return Result::Ignored;
+
+        bool swapped = false;
+        if (mask & kEnableBunnyhoppingBit) swapped |= SwapBoolSlot(g_state.movementConVarRefs[0], enableBunnyhop, g_movementConVars.slots[0]);
+        if (mask & kAccelUseWeaponSpeedBit) swapped |= SwapBoolSlot(g_state.movementConVarRefs[1], accelUseWeaponSpeed, g_movementConVars.slots[1]);
+        if (mask & kStaminaMaxBit) swapped |= SwapFloatSlot(g_state.movementConVarRefs[2], staminaMax, g_movementConVars.slots[2]);
+        if (mask & kStaminaJumpCostBit) swapped |= SwapFloatSlot(g_state.movementConVarRefs[3], staminaJumpCost, g_movementConVars.slots[3]);
+        if (mask & kStaminaLandCostBit) swapped |= SwapFloatSlot(g_state.movementConVarRefs[4], staminaLandCost, g_movementConVars.slots[4]);
+        if (mask & kAccelerateBit) swapped |= SwapFloatSlot(g_state.movementConVarRefs[5], accelerate, g_movementConVars.slots[5]);
+        if (mask & kFrictionBit) swapped |= SwapFloatSlot(g_state.movementConVarRefs[6], friction, g_movementConVars.slots[6]);
+        g_movementConVars.active = swapped;
+    } catch (...) {
+    }
+    return Result::Ignored;
+}
+
+bool ConfigureMovementConVars(bool active) {
+    DetourSlot slot(g_state.movementConVars.address, g_state.movementConVars.handle);
+    if (!active) {
+        return slot.Remove(Phase::Pre, MovementConVarGate) &&
+               slot.Remove(Phase::Post, MovementConVarGate) && slot.Release();
+    }
+    using T = polyhook::DataType;
+    const auto create = [&] {
+        return polyhook::HookDetour(g_state.movementConVars.entry, T::Void, {T::Pointer, T::Pointer},
+                                    -1, "FunRounds::PlayerFreezeProcessMovement");
+    };
+    return slot.Acquire(g_state.movementConVars.entry, create, true) &&
+           slot.Add(Phase::Post, MovementConVarGate) && slot.Add(Phase::Pre, MovementConVarGate);
+}
+
+bool DetachMovementConVars() {
+    g_state.movementConVarQuery = nullptr;
+    if (g_movementConVars.active) return false;
+    return ConfigureMovementConVars(false);
+}
+
+bool SetMovementConVars(bool active, MovementConVarQuery query) {
+    if (!active) return (!g_state.movementConVarQuery || g_state.movementConVarQuery == query) && DetachMovementConVars();
+    if (!query || !ResolveMovementConVars()) return false;
+    if (g_state.movementConVarQuery) return g_state.movementConVarQuery == query;
+    g_state.gameThread = std::this_thread::get_id();
+    if (!ConfigureMovementConVars(true)) {
+        (void)DetachMovementConVars();
+        return false;
+    }
+    g_state.movementConVarQuery = query;
+    return true;
+}
+
 }
 
 bool ShutdownPlayerMovementPolicies() noexcept {
     try {
         const auto freeze = DetachFreeze();
-        if (!DetachJump() || !freeze) return false;
+        const auto jump = DetachJump();
+        const auto noSpread = DetachWeaponNoSpread();
+        const auto movementConVars = DetachMovementConVars();
+        if (!freeze || !jump || !noSpread || !movementConVars) return false;
         g_state = {};
         return true;
     } catch (...) {
@@ -324,4 +611,20 @@ extern "C" PLUGIN_API bool HasPlayerAutoJumpSupport() noexcept {
 
 extern "C" PLUGIN_API bool SetPlayerAutoJump(bool active, funrounds::native::detail::Eligibility eligibility) noexcept {
     try { return funrounds::native::detail::SetJump(active, eligibility); } catch (...) { return false; }
+}
+
+extern "C" PLUGIN_API bool HasPlayerWeaponNoSpreadSupport() noexcept {
+    try { return funrounds::native::detail::ResolveWeaponNoSpread(); } catch (...) { return false; }
+}
+
+extern "C" PLUGIN_API bool SetPlayerWeaponNoSpread(bool active, funrounds::native::detail::NoSpreadQuery query) noexcept {
+    try { return funrounds::native::detail::SetWeaponNoSpread(active, query); } catch (...) { return false; }
+}
+
+extern "C" PLUGIN_API bool HasPlayerMovementConVarSupport() noexcept {
+    try { return funrounds::native::detail::ResolveMovementConVars(); } catch (...) { return false; }
+}
+
+extern "C" PLUGIN_API bool SetPlayerMovementConVars(bool active, funrounds::native::detail::MovementConVarQuery query) noexcept {
+    try { return funrounds::native::detail::SetMovementConVars(active, query); } catch (...) { return false; }
 }

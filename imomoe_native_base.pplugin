@@ -1,6 +1,6 @@
 {
   "$schema": "https://raw.githubusercontent.com/untrustedmodders/plugify/refs/tags/v3.1.0/schemas/plugin.schema.json",
-  "version": "0.8.0",
+  "version": "0.9.0",
   "name": "imomoe_native_base",
   "description": "Shared Source 2 engine bridges for Imomoe plugins",
   "author": "Mai Ooizumi",
@@ -1217,6 +1217,44 @@
       "retType": { "type": "bool" }
     },
     {
+      "name": "HasPlayerWeaponNoSpreadSupport",
+      "funcName": "HasPlayerWeaponNoSpreadSupport",
+      "group": "PlayerConVars",
+      "description": "Reports whether native weapon inaccuracy evaluation and weapon_accuracy_nospread view swapping are available.",
+      "paramTypes": [],
+      "retType": { "type": "bool" }
+    },
+    {
+      "name": "SetPlayerWeaponNoSpread",
+      "funcName": "SetPlayerWeaponNoSpread",
+      "group": "PlayerConVars",
+      "description": "Installs or removes a per-weapon-owner callback overriding weapon_accuracy_nospread during native inaccuracy calculation.",
+      "paramTypes": [
+        { "name": "active", "type": "bool", "ref": false },
+        { "name": "query", "type": "function", "prototype": "PlayerWeaponNoSpreadQuery", "ref": false }
+      ],
+      "retType": { "type": "bool" }
+    },
+    {
+      "name": "HasPlayerMovementConVarSupport",
+      "funcName": "HasPlayerMovementConVarSupport",
+      "group": "PlayerConVars",
+      "description": "Reports whether ProcessMovement and per-player movement ConVar view slots are available.",
+      "paramTypes": [],
+      "retType": { "type": "bool" }
+    },
+    {
+      "name": "SetPlayerMovementConVars",
+      "funcName": "SetPlayerMovementConVars",
+      "group": "PlayerConVars",
+      "description": "Installs or removes a per-player callback supplying scoped bunnyhop, stamina, acceleration, and friction ConVar overrides during ProcessMovement.",
+      "paramTypes": [
+        { "name": "active", "type": "bool", "ref": false },
+        { "name": "query", "type": "function", "prototype": "PlayerMovementConVarQuery", "ref": false }
+      ],
+      "retType": { "type": "bool" }
+    },
+    {
       "name": "HasGroundReverseSupport",
       "funcName": "HasGroundReverseSupport",
       "group": "GroundReverse",
@@ -1649,6 +1687,35 @@
         { "name": "controller", "type": "int32" }
       ],
       "retType": { "type": "bool" }
+    },
+    {
+      "name": "PlayerWeaponNoSpreadQuery",
+      "funcName": "PlayerWeaponNoSpreadQuery",
+      "description": "Returns <0 to leave weapon_accuracy_nospread unchanged, 0 to force false, or >0 to force true for this weapon owner pawn.",
+      "paramTypes": [
+        { "name": "slot", "type": "int32" },
+        { "name": "pawn", "type": "int32" },
+        { "name": "controller", "type": "int32" }
+      ],
+      "retType": { "type": "int32" }
+    },
+    {
+      "name": "PlayerMovementConVarQuery",
+      "funcName": "PlayerMovementConVarQuery",
+      "description": "Returns a bitmask selecting per-player movement ConVar overrides for this ProcessMovement tick.",
+      "paramTypes": [
+        { "name": "slot", "type": "int32" },
+        { "name": "pawn", "type": "int32" },
+        { "name": "controller", "type": "int32" },
+        { "name": "enableBunnyhop", "type": "bool", "ref": true },
+        { "name": "accelUseWeaponSpeed", "type": "bool", "ref": true },
+        { "name": "staminaMax", "type": "float", "ref": true },
+        { "name": "staminaJumpCost", "type": "float", "ref": true },
+        { "name": "staminaLandCost", "type": "float", "ref": true },
+        { "name": "accelerate", "type": "float", "ref": true },
+        { "name": "friction", "type": "float", "ref": true }
+      ],
+      "retType": { "type": "uint32" }
     },
     {
       "name": "PlayerCanAcquireCallback",

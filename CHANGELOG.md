@@ -8,6 +8,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [0.9.0] - 2026-12-09
+
+- **逐玩家武器无扩散 / Per-player weapon spread override:** 新增 `HasPlayerWeaponNoSpreadSupport()` 与 `SetPlayerWeaponNoSpread(...)`，通过虚拟函数 Hook 按持枪玩家独立覆写武器散射判定（保持服务端全局 `weapon_accuracy_nospread` 不变）。 / Adds `HasPlayerWeaponNoSpreadSupport()` and `SetPlayerWeaponNoSpread(...)` to override weapon spread per shooter without mutating global `weapon_accuracy_nospread`.
+- **逐玩家移动 ConVar 视图与门控共存 / Per-player movement ConVar view & gate coexistence:** 新增 `HasPlayerMovementConVarSupport()` 与 `SetPlayerMovementConVars(...)`，在 `ProcessMovement` 期间按当前玩家作用域切换连跳、耐力、武器加速与移动参数（`sv_enablebunnyhopping`、`sv_autobunnyhopping`、`sv_accelerate_use_weapon_speed`、`sv_staminamax`、`sv_staminajumpcost`、`sv_staminalandcost`、`sv_accelerate`、`sv_friction`），并为 `FreezeGate` 与 `MovementConVarGate` 启用 `joinExisting = true` 共存。 / Adds `HasPlayerMovementConVarSupport()` and `SetPlayerMovementConVars(...)` to swap scoped bunnyhop, stamina, weapon-speed acceleration, `sv_accelerate`, and `sv_friction` ConVar views per player during `ProcessMovement`, and enables `joinExisting = true` coexistence on `FreezeGate` and `MovementConVarGate`.
+
 ## [0.8.0] - 2026-12-08
 
 - **投射物爆头射线 / Projectile head trace:** 新增 `HasProjectileHeadTrace()` 与 `TraceProjectileHeadHit(...)`，支持飞刀直击等非子弹实体的头部射线命中判定。 / Adds `HasProjectileHeadTrace()` and `TraceProjectileHeadHit(...)` for projectile head-hit ray tracing.
