@@ -32,7 +32,7 @@ using MovementConVarQuery = std::uint32_t (*)(
 using Phase = polyhook::CallbackType;
 using Result = polyhook::ResultType;
 
-constexpr std::size_t kMovementConVarCount = 7;
+constexpr std::size_t kMovementConVarCount = 8;
 
 struct Hook {
     void* entry{};
@@ -484,6 +484,7 @@ bool ResolveMovementConVars() {
         ResolveConVarSlot(SignatureKey{"FunRounds::StaminaLandCostConVarLoad"}, EConVarType_Float32, "sv_staminalandcost"),
         ResolveConVarSlot(SignatureKey{"FunRounds::AccelerateConVarLoad"}, EConVarType_Float32, "sv_accelerate"),
         ResolveConVarSlot(SignatureKey{"FunRounds::FrictionConVarLoad"}, EConVarType_Float32, "sv_friction"),
+        ResolveConVarSlot(kJumpRef, EConVarType_Bool, "sv_autobunnyhopping"),
     };
     if (!entry) return false;
     for (auto** ref : refs) {
@@ -539,6 +540,7 @@ Result MovementConVarGate(polyhook::HookHandle, polyhook::ParametersHandle param
         if (mask & kStaminaLandCostBit) swapped |= SwapFloatSlot(g_state.movementConVarRefs[4], staminaLandCost, g_movementConVars.slots[4]);
         if (mask & kAccelerateBit) swapped |= SwapFloatSlot(g_state.movementConVarRefs[5], accelerate, g_movementConVars.slots[5]);
         if (mask & kFrictionBit) swapped |= SwapFloatSlot(g_state.movementConVarRefs[6], friction, g_movementConVars.slots[6]);
+        if (mask & kDisableAutoBunnyhopBit) swapped |= SwapBoolSlot(g_state.movementConVarRefs[7], false, g_movementConVars.slots[7]);
         g_movementConVars.active = swapped;
     } catch (...) {
     }

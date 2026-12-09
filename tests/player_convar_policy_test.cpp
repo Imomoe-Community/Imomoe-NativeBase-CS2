@@ -23,6 +23,8 @@ int main() {
     static_assert(kConVarValueOffset == 0x58);
     static_assert(kConVarBoolViewSize == 0x59);
     static_assert(kConVarFloatViewSize == 0x5C);
+    static_assert(kDisableAutoBunnyhopBit == (1u << 7));
+    static_assert(kAllMovementConVarBits == 0xFFu);
     static_assert(!NormalizeTriStateBool(-1).has_value());
     static_assert(NormalizeTriStateBool(0) == false);
     static_assert(NormalizeTriStateBool(1) == true);

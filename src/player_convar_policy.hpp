@@ -23,7 +23,8 @@ enum PlayerMovementConVarBit : std::uint32_t {
     kStaminaLandCostBit = 1u << 4,
     kAccelerateBit = 1u << 5,
     kFrictionBit = 1u << 6,
-    kAllMovementConVarBits = (1u << 7) - 1u,
+    kDisableAutoBunnyhopBit = 1u << 7,
+    kAllMovementConVarBits = (1u << 8) - 1u,
 };
 
 inline constexpr std::optional<bool> NormalizeTriStateBool(std::int32_t decision) noexcept {
