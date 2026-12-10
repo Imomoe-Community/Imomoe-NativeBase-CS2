@@ -265,6 +265,10 @@ int main() {
             Check(cmd.history[i].hasAngles && cmd.history[i].angles.x() == 89.0f,
                   "pitch reaches existing, attack and final history entries");
         }
+        for (auto i : {2u, 3u, 4u}) {
+            Check(cmd.history[i].angles.y() == 32.0f && cmd.history[i].angles.z() == -5.0f,
+                  "new attack and final history angles inherit base yaw and roll");
+        }
         Check(!cmd.history[1].hasAngles, "unselected history entry left absent");
         ApplyAssistAngles(cmd, std::numeric_limits<float>::infinity(), yaw, true, true);
         Check(cmd.payload.angles.x() == 89.0f, "non-finite pitch is ignored even in pitch-only mode");

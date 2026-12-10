@@ -209,7 +209,8 @@ void ApplyAssistAngles(Command& cmd, float pitch, float yaw, bool applyMovementF
         }
     };
     auto* base = cmd.mutable_base();
-    const float oldYaw = base->has_viewangles() ? base->viewangles().y() : normYaw;
+    const bool hadBaseAngles = base->has_viewangles();
+    const float oldYaw = hadBaseAngles ? base->viewangles().y() : normYaw;
     setAngles(base->mutable_viewangles());
 
     if (!pitchOnly && applyMovementFix && std::isfinite(oldYaw)) {
@@ -242,8 +243,14 @@ void ApplyAssistAngles(Command& cmd, float pitch, float yaw, bool applyMovementF
     const int attack2Idx = cmd.attack2_start_history_index();
     for (int i = 0; i < historyCount; ++i) {
         auto* historyEntry = cmd.mutable_input_history(i);
-        if (historyEntry->has_view_angles() || i == attack1Idx || i == attack2Idx || i + 1 == historyCount) {
-            setAngles(historyEntry->mutable_view_angles());
+        const bool hadAngles = historyEntry->has_view_angles();
+        if (hadAngles || i == attack1Idx || i == attack2Idx || i + 1 == historyCount) {
+            auto* angles = historyEntry->mutable_view_angles();
+            if (pitchOnly && !hadAngles && hadBaseAngles) {
+                angles->set_y(base->viewangles().y());
+                angles->set_z(base->viewangles().z());
+            }
+            setAngles(angles);
         }
     }
 }
