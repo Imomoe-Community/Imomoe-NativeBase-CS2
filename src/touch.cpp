@@ -6,8 +6,10 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <cstdio>
 #include <cstdint>
 #include <memory>
+#include <utility>
 #include <vector>
 
 #include <polyhook/polyhook.hpp>
@@ -24,13 +26,20 @@ using TouchCallbackSnapshot = std::shared_ptr<const TouchCallbacks>;
 using TouchCallbackSlot = std::atomic<TouchCallbackSnapshot>;
 
 struct TouchHook {
+    TouchHook(void* implementation, EntityTouchPreCallback callback)
+        : address(implementation), callbacks(std::make_shared<const TouchCallbacks>(1, callback)) {}
+
     void* address;
-    polyhook::HookHandle handle;
-    bool callbackRegistered;
-    std::shared_ptr<TouchCallbackSlot> callbacks;
+    polyhook::HookHandle handle{};
+    bool callbackRegistered{};
+    TouchCallbackSlot callbacks;
+    unsigned dispatchDepth{};
+    bool detachPending{};
 };
 
-std::vector<TouchHook> g_hooks;
+// Touch consumers can register another implementation while this record is in use.
+std::vector<std::unique_ptr<TouchHook>> g_hooks;
+bool g_deferredDetachReady{};
 #if defined(FUNROUNDS_NATIVE_LIFECYCLE_PROBE)
 bool g_probeFailNextTouchAdd = false;
 bool g_probeFailNextTouchRemove = false;
@@ -86,24 +95,30 @@ polyhook::ResultType TouchPre(polyhook::HookHandle hook,
             otherHandle = -1;
         }
 
-        const auto record = std::find_if(g_hooks.begin(), g_hooks.end(), [hook](const auto& item) {
-            return item.handle == hook;
+        const auto it = std::find_if(g_hooks.begin(), g_hooks.end(), [hook](const auto& item) {
+            return item->handle == hook;
         });
-        if (record == g_hooks.end()) {
+        if (it == g_hooks.end()) {
             return polyhook::ResultType::Ignored;
         }
-        const auto callbacks = record->callbacks->load(std::memory_order_acquire);
-        if (!callbacks || callbacks->empty()) {
+        auto& record = **it;
+        const auto callbacks = record.callbacks.load(std::memory_order_acquire);
+        if (!callbacks) {
             return polyhook::ResultType::Ignored;
         }
 
         bool suppressOriginal = false;
+        ++record.dispatchDepth;
         for (const auto callback : *callbacks) {
             try {
                 suppressOriginal = callback(entityHandle, otherHandle) != 0 || suppressOriginal;
             } catch (...) {
                 // One consumer cannot prevent the other Touch consumers from running.
             }
+        }
+        if (--record.dispatchDepth == 0 && record.detachPending) {
+            record.detachPending = !record.callbacks.load(std::memory_order_acquire);
+            if (record.detachPending) g_deferredDetachReady = true;
         }
         return suppressOriginal ? polyhook::ResultType::Supercede : polyhook::ResultType::Ignored;
     } catch (...) {
@@ -113,6 +128,10 @@ polyhook::ResultType TouchPre(polyhook::HookHandle hook,
 
 bool RemoveHook(TouchHook& record, bool unhookIfEmpty = true) noexcept {
     try {
+        if (record.dispatchDepth != 0) {
+            record.detachPending = true;
+            return false;
+        }
         auto current = polyhook::FindDetour(record.address);
         if (!current) {
             record.handle = nullptr;
@@ -129,8 +148,7 @@ bool RemoveHook(TouchHook& record, bool unhookIfEmpty = true) noexcept {
         }
 #endif
 
-        const auto callbacks = record.callbacks ? record.callbacks->load(std::memory_order_acquire) : nullptr;
-        if (callbacks && !callbacks->empty()) {
+        if (record.callbacks.load(std::memory_order_acquire)) {
             return false;
         }
         if (polyhook::IsCallbackRegistered(current, polyhook::CallbackType::Pre, TouchPre)) {
@@ -167,10 +185,9 @@ bool RemoveHook(TouchHook& record, bool unhookIfEmpty = true) noexcept {
 bool DetachAll() noexcept {
     bool detached = true;
     for (auto it = g_hooks.begin(); it != g_hooks.end();) {
-        if (it->callbacks) {
-            it->callbacks->store({}, std::memory_order_release);
-        }
-        if (RemoveHook(*it)) {
+        auto& record = **it;
+        record.callbacks.store({}, std::memory_order_release);
+        if (RemoveHook(record)) {
             it = g_hooks.erase(it);
         } else {
             detached = false;
@@ -181,33 +198,27 @@ bool DetachAll() noexcept {
 }
 
 bool HasCallback(const TouchHook& hook, EntityTouchPreCallback callback) noexcept {
-    const auto callbacks = hook.callbacks ? hook.callbacks->load(std::memory_order_acquire) : nullptr;
+    const auto callbacks = hook.callbacks.load(std::memory_order_acquire);
     return callbacks && std::find(callbacks->begin(), callbacks->end(), callback) != callbacks->end();
 }
 
-bool AddCallback(TouchHook& hook, EntityTouchPreCallback callback) {
-    if (!hook.callbacks) {
-        return false;
-    }
-    auto callbacks = hook.callbacks->load(std::memory_order_acquire);
-    if (callbacks && std::find(callbacks->begin(), callbacks->end(), callback) != callbacks->end()) {
-        return true;
-    }
+void AddCallback(TouchHook& hook, EntityTouchPreCallback callback) {
+    const auto callbacks = hook.callbacks.load(std::memory_order_acquire);
     auto updated = std::make_shared<std::vector<EntityTouchPreCallback>>();
     if (callbacks) {
         *updated = *callbacks;
     }
     updated->push_back(callback);
-    hook.callbacks->store(TouchCallbackSnapshot(std::move(updated)), std::memory_order_release);
-    return true;
+    hook.callbacks.store(TouchCallbackSnapshot(std::move(updated)), std::memory_order_release);
 }
 
 void RemoveCallback(TouchHook& hook, EntityTouchPreCallback callback) {
-    if (!hook.callbacks) {
+    const auto callbacks = hook.callbacks.load(std::memory_order_acquire);
+    if (!callbacks || std::find(callbacks->begin(), callbacks->end(), callback) == callbacks->end()) {
         return;
     }
-    const auto callbacks = hook.callbacks->load(std::memory_order_acquire);
-    if (!callbacks || std::find(callbacks->begin(), callbacks->end(), callback) == callbacks->end()) {
+    if (callbacks->size() == 1) {
+        hook.callbacks.store({}, std::memory_order_release);
         return;
     }
     auto updated = std::make_shared<std::vector<EntityTouchPreCallback>>();
@@ -217,7 +228,7 @@ void RemoveCallback(TouchHook& hook, EntityTouchPreCallback callback) {
             updated->push_back(current);
         }
     }
-    hook.callbacks->store(TouchCallbackSnapshot(std::move(updated)), std::memory_order_release);
+    hook.callbacks.store(TouchCallbackSnapshot(std::move(updated)), std::memory_order_release);
 }
 
 bool AddTouchCallback(polyhook::HookHandle hook) {
@@ -274,10 +285,11 @@ bool HookTouch(std::int32_t entityHandle, EntityTouchPreCallback callback) {
         return false;
     }
 
-    const auto existing = std::find_if(g_hooks.begin(), g_hooks.end(), [implementation](const auto& hook) {
-        return hook.address == implementation;
+    const auto it = std::find_if(g_hooks.begin(), g_hooks.end(), [implementation](const auto& hook) {
+        return hook->address == implementation;
     });
-    if (existing != g_hooks.end()) {
+    if (it != g_hooks.end()) {
+        auto& existing = *it;
         if (existing->handle != polyhook::FindDetour(implementation)) {
             return false;
         }
@@ -302,58 +314,31 @@ bool HookTouch(std::int32_t entityHandle, EntityTouchPreCallback callback) {
         return existing->callbackRegistered;
     }
 
-    if (const auto current = polyhook::FindDetour(implementation); current != nullptr) {
-        // This entry has a known typed ABI. A borrowed empty detour remains
-        // the creator's cleanup responsibility until our callback is live.
-
-        g_hooks.reserve(g_hooks.size() + 1);
-        auto callbacks = std::make_shared<const std::vector<EntityTouchPreCallback>>(1, callback);
-        g_hooks.push_back({implementation, current, false,
-                           std::make_shared<TouchCallbackSlot>(TouchCallbackSnapshot(std::move(callbacks)))});
-        auto& record = g_hooks.back();
-        try {
-            (void)AddTouchCallback(current);
-            record.callbackRegistered =
-                polyhook::IsCallbackRegistered(current, polyhook::CallbackType::Pre, TouchPre);
-        } catch (...) {
-            record.callbackRegistered =
-                polyhook::IsCallbackRegistered(current, polyhook::CallbackType::Pre, TouchPre);
-        }
-        if (!record.callbackRegistered) {
-            record.callbacks->store({}, std::memory_order_release);
-            if (RemoveHook(record, false)) {
-                g_hooks.pop_back();
-            }
-            return false;
-        }
-        return true;
-    }
-
+    // Allocate the record, its initial snapshot and a registry slot before creating a detour.
+    const auto borrowed = polyhook::FindDetour(implementation);
+    auto owner = std::make_unique<TouchHook>(implementation, callback);
+    auto& record = *owner;
     g_hooks.reserve(g_hooks.size() + 1);
-    constexpr std::array argumentKinds{polyhook::DataType::Pointer, polyhook::DataType::Pointer};
-    const plg::vector<polyhook::DataType> argumentTypes(argumentKinds.begin(), argumentKinds.end());
-    const auto hook = polyhook::HookDetour(implementation,
-                                           polyhook::DataType::Void,
-                                           argumentTypes,
-                                           -1,
-                                           "FunRounds::CBaseEntity::Touch");
-    if (!hook) {
-        return false;
+    if (borrowed) {
+        record.handle = borrowed;
+    } else {
+        constexpr std::array argumentKinds{polyhook::DataType::Pointer, polyhook::DataType::Pointer};
+        const plg::vector<polyhook::DataType> argumentTypes(argumentKinds.begin(), argumentKinds.end());
+        record.handle = polyhook::HookDetour(implementation, polyhook::DataType::Void, argumentTypes,
+                                             -1, "FunRounds::CBaseEntity::Touch");
+        if (!record.handle) return false;
     }
-
-    g_hooks.push_back({implementation, hook, false,
-                       std::make_shared<TouchCallbackSlot>(
-                           std::make_shared<const std::vector<EntityTouchPreCallback>>(1, callback))});
-    auto& record = g_hooks.back();
+    g_hooks.push_back(std::move(owner));
     try {
-        (void)AddTouchCallback(hook);
-        record.callbackRegistered = polyhook::IsCallbackRegistered(hook, polyhook::CallbackType::Pre, TouchPre);
+        (void)AddTouchCallback(record.handle);
+        record.callbackRegistered = polyhook::IsCallbackRegistered(record.handle, polyhook::CallbackType::Pre, TouchPre);
     } catch (...) {
-        record.callbackRegistered = false;
+        record.callbackRegistered = borrowed && polyhook::IsCallbackRegistered(borrowed, polyhook::CallbackType::Pre, TouchPre);
     }
     if (!record.callbackRegistered) {
-        record.callbacks->store({}, std::memory_order_release);
-        if (RemoveHook(record)) {
+        record.callbacks.store({}, std::memory_order_release);
+        // A borrowed empty detour still belongs to its creator if registration failed.
+        if (RemoveHook(record, !borrowed)) {
             g_hooks.pop_back();
         }
         return false;
@@ -391,28 +376,25 @@ bool ProbeTouchUnhookContract(std::int32_t entityHandle) noexcept {
         g_probeFailNextTouchAdd = true;
         g_probeFailNextTouchRemove = true;
         const bool firstHook = HookTouch(entityHandle, TouchRetryProbeCallback);
-        const auto callbacksAfterAddFailure = g_hooks.empty() || !g_hooks.front().callbacks ? nullptr :
-            g_hooks.front().callbacks->load(std::memory_order_acquire);
-        const bool retained = g_hooks.size() == 1 &&
-                              (!callbacksAfterAddFailure || callbacksAfterAddFailure->empty()) &&
-                              !g_hooks.front().callbackRegistered;
+        const bool retained = g_hooks.size() == 1 && !g_hooks.front()->callbacks.load(std::memory_order_acquire) &&
+                              !g_hooks.front()->callbackRegistered;
         g_touchProbeFailure = "failed callback registration did not retain an empty retryable hook record";
         if (firstHook || !retained) {
             return false;
         }
 
         const bool retryHook = HookTouch(entityHandle, TouchRetryProbeCallback);
-        const bool ready = retryHook && HasCallback(g_hooks.front(), TouchRetryProbeCallback) &&
-                           g_hooks.front().callbackRegistered;
+        const bool ready = retryHook && HasCallback(*g_hooks.front(), TouchRetryProbeCallback) &&
+                           g_hooks.front()->callbackRegistered;
         g_touchProbeFailure = "the retried Touch callback did not become live";
         if (!ready) {
             return false;
         }
 
         const bool secondHook = HookTouch(entityHandle, TouchForeignProbeCallback);
-        const bool shared = secondHook && HasCallback(g_hooks.front(), TouchRetryProbeCallback) &&
-                            HasCallback(g_hooks.front(), TouchForeignProbeCallback) &&
-                            g_hooks.front().callbackRegistered;
+        const bool shared = secondHook && HasCallback(*g_hooks.front(), TouchRetryProbeCallback) &&
+                            HasCallback(*g_hooks.front(), TouchForeignProbeCallback) &&
+                            g_hooks.front()->callbackRegistered;
         g_touchProbeFailure = "two Touch callbacks did not share one live detour";
         if (!shared) {
             return false;
@@ -422,16 +404,16 @@ bool ProbeTouchUnhookContract(std::int32_t entityHandle) noexcept {
         // disturb the callback that owns the live Touch detours.
         const bool retryOwnerRemoved = UnhookTouch(TouchRetryProbeCallback);
         const bool foreignOwnerPreserved = g_hooks.size() == 1 &&
-                                    !HasCallback(g_hooks.front(), TouchRetryProbeCallback) &&
-                                    HasCallback(g_hooks.front(), TouchForeignProbeCallback) &&
-                                    g_hooks.front().callbackRegistered &&
-                                    polyhook::IsCallbackRegistered(g_hooks.front().handle,
+                                    !HasCallback(*g_hooks.front(), TouchRetryProbeCallback) &&
+                                    HasCallback(*g_hooks.front(), TouchForeignProbeCallback) &&
+                                    g_hooks.front()->callbackRegistered &&
+                                    polyhook::IsCallbackRegistered(g_hooks.front()->handle,
                                                                    polyhook::CallbackType::Pre,
                                                                    TouchPre);
         const bool retryNoOp = UnhookTouch(TouchRetryProbeCallback);
         const bool foreignStillLive = g_hooks.size() == 1 &&
-                                      HasCallback(g_hooks.front(), TouchForeignProbeCallback) &&
-                                      g_hooks.front().callbackRegistered;
+                                      HasCallback(*g_hooks.front(), TouchForeignProbeCallback) &&
+                                      g_hooks.front()->callbackRegistered;
         g_touchProbeFailure = "removing one consumer disturbed the other Touch callback";
         if (!retryOwnerRemoved || !foreignOwnerPreserved || !retryNoOp || !foreignStillLive) {
             return false;
@@ -441,12 +423,10 @@ bool ProbeTouchUnhookContract(std::int32_t entityHandle) noexcept {
         // between must not erase or detach that retained owner state.
         g_probeFailNextTouchRemove = true;
         const bool firstDetach = UnhookTouch(TouchForeignProbeCallback);
-        const auto callbacksAfterDetachFailure = g_hooks.empty() || !g_hooks.front().callbacks ? nullptr :
-            g_hooks.front().callbacks->load(std::memory_order_acquire);
         const bool retainedAfterDetachFailure = !firstDetach && g_hooks.size() == 1 &&
-                                                callbacksAfterDetachFailure && callbacksAfterDetachFailure->empty() &&
-                                                g_hooks.front().callbackRegistered &&
-                                                polyhook::IsCallbackRegistered(g_hooks.front().handle,
+                                                !g_hooks.front()->callbacks.load(std::memory_order_acquire) &&
+                                                g_hooks.front()->callbackRegistered &&
+                                                polyhook::IsCallbackRegistered(g_hooks.front()->handle,
                                                                                polyhook::CallbackType::Pre,
                                                                                TouchPre);
         const bool foreignNoOpOnRetainedOwner = UnhookTouch(TouchForeignProbeCallback);
@@ -480,7 +460,7 @@ bool ProbeTouchUnhookContract(std::int32_t entityHandle) noexcept {
             cleanupSharedProbe();
             return false;
         }
-        const auto hook = g_hooks.front().handle;
+        const auto hook = g_hooks.front()->handle;
         if (!polyhook::AddCallback(hook, polyhook::CallbackType::Pre, TouchForeignNativeProbe)) {
             cleanupSharedProbe();
             return false;
@@ -531,13 +511,18 @@ bool UnhookTouch(EntityTouchPreCallback callback) {
     }
     bool detached = true;
     for (auto it = g_hooks.begin(); it != g_hooks.end();) {
-        RemoveCallback(*it, callback);
-        const auto callbacks = it->callbacks ? it->callbacks->load(std::memory_order_acquire) : nullptr;
-        if (callbacks && !callbacks->empty()) {
+        auto& record = **it;
+        RemoveCallback(record, callback);
+        if (record.callbacks.load(std::memory_order_acquire)) {
             ++it;
             continue;
         }
-        if (RemoveHook(*it)) {
+        if (record.dispatchDepth || record.detachPending) {
+            record.detachPending = true;
+            ++it;
+            continue;
+        }
+        if (RemoveHook(record)) {
             it = g_hooks.erase(it);
         } else {
             detached = false;
@@ -545,6 +530,28 @@ bool UnhookTouch(EntityTouchPreCallback callback) {
         }
     }
     return detached;
+}
+
+void FlushDeferredTouchDetaches() noexcept {
+    // Even the last TouchPre returns into PolyHook, which can still call the original.
+    // Only the subsequent plugin update may destroy that detour.
+    if (!std::exchange(g_deferredDetachReady, false)) return;
+    for (auto it = g_hooks.begin(); it != g_hooks.end();) {
+        auto& record = **it;
+        if (record.detachPending && !record.dispatchDepth) {
+            record.detachPending = false;
+            if (!record.callbacks.load(std::memory_order_acquire)) {
+                if (RemoveHook(record)) {
+                    it = g_hooks.erase(it);
+                    continue;
+                }
+                char message[128];
+                std::snprintf(message, sizeof(message), "Deferred Touch detach failed for hook %p; retained for retry", record.handle);
+                plg::Log(message, plg::Severity::Warning, plg::source_location::current());
+            }
+        }
+        ++it;
+    }
 }
 
 bool ShutdownTouch() noexcept {

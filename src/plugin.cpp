@@ -92,6 +92,11 @@ public:
         return {};
     }
 
+    plg::PluginResult OnPluginUpdate(std::chrono::milliseconds) override {
+        funrounds::native::detail::FlushDeferredTouchDetaches();
+        return {};
+    }
+
     plg::PluginResult OnPluginEnd() override {
         try {
             const bool hudClean = funrounds::native::detail::ShutdownCustomHud();
