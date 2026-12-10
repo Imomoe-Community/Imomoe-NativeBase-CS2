@@ -140,7 +140,7 @@ Result FireScope(polyhook::HookHandle, polyhook::ParametersHandle params, std::i
     if (phase == Phase::Post) {
         g_frame.leave(WriteFields);
     } else {
-        g_frame.enter([&] { if (params && g_state.callback) BeginShot(params); });
+        g_frame.enter(WriteFields, [&] { if (params && g_state.callback) BeginShot(params); });
     }
     return Result::Ignored;
 }

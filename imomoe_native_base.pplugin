@@ -1667,7 +1667,7 @@
     {
       "name": "WeaponVDataOverrideCallback",
       "funcName": "WeaponVDataOverrideCallback",
-      "description": "Receives the current VData values. Return bits 0 through 6 to override the corresponding fields in parameter order for this fire call. Bullet count is clamped to 1..16 and damage to 0..32768. Float overrides must be finite and in range: headshotMultiplier 0..100, armorRatio 0..10, penetration 0..100, range 1..32768, rangeModifier 0..1. Invalid fields are ignored individually.",
+      "description": "Synchronous, side-effect-free VData query at weapon fire wrapper entry. The wrapper may still return early on an empty clip. Do not deduct ammo or consume a shot budget in this callback; account for shots only on confirmed discharge. The callback receives the current values. Return bits 0 through 6 to override the corresponding fields in parameter order. Overridden fields are unconditionally restored when the wrapper returns. Bullet count is clamped to 1..16 and damage to 0..32768. Float overrides must be finite and in range: headshotMultiplier 0..100, armorRatio 0..10, penetration 0..100, range 1..32768, rangeModifier 0..1. Invalid fields are ignored individually.",
       "paramTypes": [
         { "name": "slot", "type": "int32", "ref": false },
         { "name": "pawn", "type": "int32", "ref": false },
