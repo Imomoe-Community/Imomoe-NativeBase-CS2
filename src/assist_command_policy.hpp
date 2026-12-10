@@ -8,6 +8,7 @@
 #include <cmath>
 #include <cstdint>
 #include <initializer_list>
+#include <limits>
 
 namespace funrounds::native::detail {
 
@@ -20,6 +21,17 @@ inline constexpr std::uint64_t kAssistPrimaryBit = 1ULL << 0;
 inline constexpr std::uint64_t kAssistSecondaryBit = 1ULL << 11;
 inline constexpr std::uint64_t kAssistAllowedButtons = kAssistPrimaryBit | kAssistDuckBit | kAssistSecondaryBit;
 inline constexpr std::int32_t kGeFireBulletsMessageId = 452;
+
+template <typename BaseCommand>
+std::array<float, 2> ReadAssistAngles(const BaseCommand& base) {
+    if (base.has_viewangles()) {
+        const auto& angles = base.viewangles();
+        return {angles.x(), angles.y()};
+    }
+    // Button-only commands still reach the callback; only their aim is absent.
+    constexpr float missing = std::numeric_limits<float>::quiet_NaN();
+    return {missing, missing};
+}
 
 constexpr bool IsSynthesizedPrimaryAttack(std::uint64_t rawButtons,
                                             std::uint64_t suppressedMask,

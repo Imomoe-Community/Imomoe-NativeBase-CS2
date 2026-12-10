@@ -150,6 +150,19 @@ bool Near(float a, float b, float eps = 1e-4f) {
 } // namespace
 
 int main() {
+    {
+        Command cmd;
+        cmd.payload.hasAngles = false;
+        const auto [pitch, yaw] = ReadAssistAngles(cmd.base());
+        Check(std::isnan(pitch) && std::isnan(yaw), "missing viewangles are not a real aim sample");
+        Check(!cmd.base().has_viewangles(), "reading missing viewangles does not create them");
+
+        cmd.payload.hasAngles = true;
+        Check(ReadAssistAngles(cmd.base()) == std::array{0.0f, 0.0f}, "explicit zero angles are valid");
+        cmd.payload.angles = {-6.0f, 135.0f, 0.0f};
+        Check(ReadAssistAngles(cmd.base()) == std::array{-6.0f, 135.0f}, "present pitch and yaw are unchanged");
+    }
+
     // 1. Movement fix rotation tests.
     {
         float nf = 0.0f;

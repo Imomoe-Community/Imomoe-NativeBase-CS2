@@ -109,8 +109,7 @@ Result FilterAttack(polyhook::HookHandle, polyhook::ParametersHandle args, std::
         const auto mask = attackPolicies.SuppressionMask(handle, raw, attack);
         if (mask) StripAttackButtons(*cmd, mask, IN_ATTACK, IN_ATTACK2);
         if (const auto assist = attackPolicies.Assist(); assist && cmd->has_base()) {
-            float pitch = cmd->base().has_viewangles() ? cmd->base().viewangles().x() : 0.0f;
-            float yaw = cmd->base().has_viewangles() ? cmd->base().viewangles().y() : 0.0f;
+            auto [pitch, yaw] = ReadAssistAngles(cmd->base());
             std::uint64_t injectButtons = 0;
             std::uint64_t clearButtons = 0;
             const auto flags = assist(handle, raw, mask, pitch, yaw, injectButtons, clearButtons);
