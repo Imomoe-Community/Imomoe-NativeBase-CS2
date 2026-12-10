@@ -223,6 +223,40 @@ int main() {
               "movement fix disabled leaves move untouched");
     }
 
+    for (float yaw : {135.0f, std::numeric_limits<float>::quiet_NaN()}) {
+        Command cmd;
+        cmd.payload.angles = {2.0f, 32.0f, -5.0f};
+        cmd.payload.fwd = -0.75f;
+        cmd.payload.left = 0.25f;
+        cmd.payload.steps.resize(2);
+        cmd.payload.steps[0].set_analog_forward_delta(0.5f);
+        cmd.payload.steps[1].set_analog_left_delta(-0.25f);
+        cmd.history = {{true, {3.0f, 18.0f, -6.0f}}, {false}, {false}, {false}, {false}};
+        cmd.attack1 = 2;
+        cmd.attack2 = 3;
+
+        ApplyAssistAngles(cmd, 110.0f, yaw, true, true);
+        Check(cmd.payload.angles.x() == 89.0f && cmd.payload.angles.y() == 32.0f && cmd.payload.angles.z() == -5.0f,
+              "pitch only clamps base pitch without replacing yaw or roll");
+        Check(cmd.payload.fwd == -0.75f && cmd.payload.left == 0.25f, "pitch only ignores movement fix");
+        for (const auto& step : cmd.payload.steps) {
+            Check(!step.hasPitchDelta && step.hasYawDelta && step.yawDelta == -2.0f, "only pitch delta cleared");
+        }
+        const auto& steps = cmd.payload.steps;
+        Check(steps[0].hasAnalogFwd && steps[0].analogFwd == 0.5f && !steps[0].hasAnalogLeft &&
+              steps[1].hasAnalogLeft && steps[1].analogLeft == -0.25f && !steps[1].hasAnalogFwd,
+              "pitch only preserves subtick analog axis values and presence");
+        Check(cmd.history[0].angles.y() == 18.0f && cmd.history[0].angles.z() == -6.0f,
+              "pitch only preserves existing history yaw and roll");
+        for (auto i : {0u, 2u, 3u, 4u}) {
+            Check(cmd.history[i].hasAngles && cmd.history[i].angles.x() == 89.0f,
+                  "pitch reaches existing, attack and final history entries");
+        }
+        Check(!cmd.history[1].hasAngles, "unselected history entry left absent");
+        ApplyAssistAngles(cmd, std::numeric_limits<float>::infinity(), yaw, true, true);
+        Check(cmd.payload.angles.x() == 89.0f, "non-finite pitch is ignored even in pitch-only mode");
+    }
+
     // 3. Button injection, release cleanup, allowed mask, and denial precedence.
     {
         Command cmd;

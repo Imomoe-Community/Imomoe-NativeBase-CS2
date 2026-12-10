@@ -3,8 +3,6 @@
 
 #pragma once
 
-#include <algorithm>
-#include <array>
 #include <cmath>
 #include <cstdint>
 #include <optional>
@@ -22,18 +20,6 @@ struct ShotScope {
 
     bool matches(const void* impulseTime) const noexcept {
         return depth == 1 && weapon != -1 && time && time == impulseTime;
-    }
-};
-
-struct FirearmTypes {
-    static constexpr std::array names{
-        "WEAPONTYPE_PISTOL", "WEAPONTYPE_SUBMACHINEGUN", "WEAPONTYPE_SHOTGUN",
-        "WEAPONTYPE_RIFLE", "WEAPONTYPE_SNIPER_RIFLE", "WEAPONTYPE_MACHINEGUN",
-    };
-    std::array<std::uint32_t, names.size()> values{};
-
-    bool contains(std::uint32_t type) const noexcept {
-        return std::ranges::find(values, type) != values.end();
     }
 };
 

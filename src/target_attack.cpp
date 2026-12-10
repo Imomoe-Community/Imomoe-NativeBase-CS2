@@ -118,7 +118,7 @@ Result FilterAttack(polyhook::HookHandle, polyhook::ParametersHandle args, std::
                 ApplyAssistButtons(*cmd, injectButtons, clearButtons, mask, IN_ATTACK, IN_ATTACK2);
             }
             if ((flags & kAssistApplyAngles) != 0) {
-                ApplyAssistAngles(*cmd, pitch, yaw, (flags & kAssistMovementFix) != 0);
+                ApplyAssistAngles(*cmd, pitch, yaw, (flags & kAssistMovementFix) != 0, (flags & kAssistPitchOnly) != 0);
             }
             if (mask != 0 && (flags & kAssistApplyButtons) != 0) {
                 StripAttackButtons(*cmd, mask, IN_ATTACK, IN_ATTACK2);

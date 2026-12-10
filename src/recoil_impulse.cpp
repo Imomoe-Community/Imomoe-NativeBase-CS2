@@ -4,8 +4,6 @@
 #include "recoil_impulse.hpp"
 
 #include <cstring>
-#include <limits>
-#include <span>
 
 #include <entity2/entityinstance.h>
 #include <plugin_export.h>
@@ -14,6 +12,7 @@
 #include "detour_slot.hpp"
 #include "engine.hpp"
 #include "entity_handle.hpp"
+#include "firearm_types.hpp"
 #include "recoil_impulse_policy.hpp"
 
 namespace funrounds::native::detail {
@@ -97,25 +96,7 @@ bool Resolve() {
     // The shot wrapper also serves Zeus. Classify the actual weapon by VData.
     if (!ResolveSchemaField("CBaseEntity", "m_nSubclassID", sizeof(std::uint32_t), next.subclassId) ||
         !ResolveSchemaField("CCSWeaponBaseVData", "m_WeaponType", sizeof(std::uint32_t), next.weaponType)) return false;
-    auto* scope = ServerSchema();
-    const auto* types = scope ? scope->FindDeclaredEnum("CSWeaponType").Get() : nullptr;
-    if (!types || types->m_nSize != sizeof(std::uint32_t) || !types->m_pEnumerators) {
-        MissingSchema("CSWeaponType", {});
-        return false;
-    }
-    const auto entries = std::span(types->m_pEnumerators, types->m_nEnumeratorCount);
-    for (std::size_t i = 0; i < FirearmTypes::names.size(); ++i) {
-        const auto name = std::string_view{FirearmTypes::names[i]};
-        const auto entry = std::ranges::find_if(entries, [name](const auto& value) {
-            return value.m_pszName && name == value.m_pszName;
-        });
-        if (entry == entries.end() || entry->m_nValue < 0 ||
-            static_cast<std::uint64_t>(entry->m_nValue) > std::numeric_limits<std::uint32_t>::max()) {
-            MissingSchema("CSWeaponType", name);
-            return false;
-        }
-        next.firearms.values[i] = static_cast<std::uint32_t>(entry->m_nValue);
-    }
+    if (!next.firearms.resolve()) return false;
     g_metadata = next;
     return true;
 }

@@ -45,5 +45,7 @@ void* EntityFromHandle(std::int32_t handle) noexcept;
 std::int32_t HandleFromEntity(void* entity) noexcept;
 bool IsPlayerPawn(std::int32_t handle) noexcept;
 bool IsPlayerController(std::int32_t handle) noexcept;
+bool ResolvePlayerIdentity(std::byte* pawn, SchemaField controllerField, std::int32_t& slot,
+                           std::int32_t& pawnHandle, std::int32_t& controllerHandle);
 
 } // namespace funrounds::native::detail

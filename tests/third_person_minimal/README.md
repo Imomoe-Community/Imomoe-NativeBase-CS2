@@ -11,9 +11,7 @@ platform register/return contract with a synthetic target. `eyecheck <slot>`
 then calls the real pawn eye function: the native no-camera baseline, registered
 own camera, different external camera while the Hook remains installed, clean
 detach and reattachment. It compares all three components and requires distinct
-camera/pawn origins. The [FunRounds camera acceptance record](https://github.com/Mai-Ooizumi/Imomoe-FunRounds-CS2/blob/9d14a4155dbb0dd222ac7c861c4da037a9918605/docs/STATUS.md#上一批第三人称与48预设交付)
-separates the two-platform ABI and 64/96-unit BOT checks from the subsequent
-gameplay and client trials.
+camera/pawn origins.
 
 ## Build without changing the product
 

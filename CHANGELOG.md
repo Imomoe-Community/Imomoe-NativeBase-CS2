@@ -8,6 +8,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [0.9.1] - 2026-12-10
+
+- **逐玩家自动连跳 / Per-player auto-bunnyhop:** 移动 ConVar 掩码的第 7 位可在当前玩家的移动模拟期间强制关闭 `sv_autobunnyhopping`。 / Movement ConVar mask bit 7 forces `sv_autobunnyhopping` off during that player's movement simulation.
+- **仅修正俯仰角 / Pitch-only command assist:** 通过 `SetCommandAssistCallback` 注册的回调可在 `ApplyAngles` 上加设 `kAssistPitchOnly`（`1 << 3`），让 `ApplyAssistAngles` 只更新俯仰角并清除子 Tick 俯仰增量，保留偏航角、滚转角和移动输入。 / A command assist callback can now return `ApplyAngles | kAssistPitchOnly` (bit 3) to update only pitch and clear subtick pitch deltas, preserving yaw, roll and movement.
+- **单次开火的武器 VData 覆写 / Scoped weapon VData overrides:** 新增 `HasWeaponVDataOverrideSupport` 与 `SetWeaponVDataOverrideCallback`，可在当前枪械开火时临时调整弹丸数（1–16）、伤害、爆头倍率、护甲比率、穿透、射程和射程衰减，开火结束后恢复原值。 / The new probe and callback let consumers override pellet count (1–16), damage, headshot multiplier, armor ratio, penetration, range and range modifier for the equipped firearm. Original values are restored when the fire call returns.
+
 ## [0.9.0] - 2026-12-09
 
 - **逐玩家武器无扩散 / Per-player weapon spread override:** 新增 `HasPlayerWeaponNoSpreadSupport()` 与 `SetPlayerWeaponNoSpread(...)`，通过虚拟函数 Hook 按持枪玩家独立覆写武器散射判定（保持服务端全局 `weapon_accuracy_nospread` 不变）。 / Adds `HasPlayerWeaponNoSpreadSupport()` and `SetPlayerWeaponNoSpread(...)` to override weapon spread per shooter without mutating global `weapon_accuracy_nospread`.

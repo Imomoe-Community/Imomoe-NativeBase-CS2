@@ -34,6 +34,7 @@
 #include "team_flash.hpp"
 #include "touch.hpp"
 #include "third_person.hpp"
+#include "weapon_vdata.hpp"
 #include "world_item.hpp"
 
 #if defined(FUNROUNDS_NATIVE_LIFECYCLE_PROBE)
@@ -105,6 +106,7 @@ public:
             const bool suicideClean = funrounds::native::detail::ShutdownSuicide();
             const bool teamFlashClean = funrounds::native::detail::ShutdownTeamFlash();
             const bool recoilImpulseClean = funrounds::native::detail::ShutdownRecoilImpulse();
+            const bool weaponVDataClean = funrounds::native::detail::ShutdownWeaponVDataOverride();
             const bool reloadSyncClean = funrounds::native::detail::ShutdownReloadSync();
             funrounds::native::detail::ResetGrenadeFactories();
             const bool fireRainClean = funrounds::native::detail::ShutdownMolotovRain();
@@ -128,11 +130,12 @@ public:
 #endif
             if (!hudClean || !damageClean || !attackClean || !inputFilterClean || !commandAssistClean || !commandClean || !chronoClean || !c4Clean || !bigHeadClean || !suicideClean || !recoilImpulseClean || !reloadSyncClean || !fireRainClean || !standardGrenadesClean || !touchClean || !airMoveClean || !groundReverseClean || !ghostRadarClean ||
                 !ghostVisibilityClean || !privateVolumesClean || !silhouetteGlowClean || !poseMoveClean || !playerPoliciesClean || !teamFlashClean ||
-                !interactionsClean || !thirdPersonClean || !worldItemClean || !probeClean) {
+                !interactionsClean || !thirdPersonClean || !worldItemClean || !weaponVDataClean || !probeClean) {
                 return plg::PluginResult{"Native hook cleanup could not be verified"};
             }
             funrounds::native::detail::ResetBurnMetadata();
             funrounds::native::detail::ResetRecoilImpulseMetadata();
+            funrounds::native::detail::ResetWeaponVDataOverrideMetadata();
             funrounds::native::detail::ResetCollisionSchema();
             funrounds::native::detail::ResetMovementTraceMetadata();
             funrounds::native::detail::ResetAssistTraceMetadata();

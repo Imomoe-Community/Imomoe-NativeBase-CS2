@@ -2,7 +2,7 @@
 cmake_minimum_required(VERSION 3.24)
 
 if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
-    project(imomoe_native_base VERSION 0.9.0 LANGUAGES CXX)
+    project(imomoe_native_base VERSION 0.9.1 LANGUAGES CXX)
 endif()
 
 option(FUNROUNDS_NATIVE_BUILD_TESTS "Build native boundary tests" OFF)
@@ -26,7 +26,8 @@ if(FUNROUNDS_NATIVE_BOUNDARY_TESTS_ONLY OR FUNROUNDS_NATIVE_BUILD_TESTS)
                           team_flash_policy_test reload_sync_policy_test attack_input_filter_test
                           ghost_visibility_policy_test ghost_radar_policy_test bighead_policy_test
                           detour_slot_test standard_grenade_policy_test hud_lease_test custom_hud_menu_test
-                          silhouette_glow_policy_test assist_command_policy_test player_convar_policy_test)
+                          silhouette_glow_policy_test assist_command_policy_test player_convar_policy_test
+                          weapon_vdata_policy_test)
         add_executable(${test} "${CMAKE_CURRENT_SOURCE_DIR}/tests/${test}.cpp")
         target_include_directories(${test} PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
         target_compile_features(${test} PRIVATE cxx_std_23)
@@ -141,6 +142,7 @@ add_library(imomoe-native-base SHARED
     src/c4_access.cpp
     src/chrono_attack.cpp
     src/recoil_impulse.cpp
+    src/weapon_vdata.cpp
     src/team_flash.cpp
     src/team_flash.hpp
     src/team_flash_policy.hpp

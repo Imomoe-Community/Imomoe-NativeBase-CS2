@@ -14,6 +14,7 @@ namespace funrounds::native::detail {
 inline constexpr std::uint32_t kAssistApplyAngles = 1u << 0;
 inline constexpr std::uint32_t kAssistMovementFix = 1u << 1;
 inline constexpr std::uint32_t kAssistApplyButtons = 1u << 2;
+inline constexpr std::uint32_t kAssistPitchOnly = 1u << 3;
 inline constexpr std::uint64_t kAssistDuckBit = 1ULL << 2;
 inline constexpr std::uint64_t kAssistPrimaryBit = 1ULL << 0;
 inline constexpr std::uint64_t kAssistSecondaryBit = 1ULL << 11;
@@ -184,19 +185,22 @@ void ApplyAssistButtons(Command& cmd,
 }
 
 template <typename Command>
-void ApplyAssistAngles(Command& cmd, float pitch, float yaw, bool applyMovementFix) {
-    if (!cmd.has_base() || !std::isfinite(pitch) || !std::isfinite(yaw)) return;
+void ApplyAssistAngles(Command& cmd, float pitch, float yaw, bool applyMovementFix, bool pitchOnly = false) {
+    if (!cmd.has_base() || !std::isfinite(pitch) || (!pitchOnly && !std::isfinite(yaw))) return;
     const float clampedPitch = ClampPitch(pitch);
-    const float normYaw = NormalizeYaw(yaw);
+    const float normYaw = pitchOnly ? 0.0f : NormalizeYaw(yaw);
+    const auto setAngles = [&](auto* angles) {
+        angles->set_x(clampedPitch);
+        if (!pitchOnly) {
+            angles->set_y(normYaw);
+            angles->set_z(0.0f);
+        }
+    };
     auto* base = cmd.mutable_base();
     const float oldYaw = base->has_viewangles() ? base->viewangles().y() : normYaw;
+    setAngles(base->mutable_viewangles());
 
-    auto* baseAngles = base->mutable_viewangles();
-    baseAngles->set_x(clampedPitch);
-    baseAngles->set_y(normYaw);
-    baseAngles->set_z(0.0f);
-
-    if (applyMovementFix && std::isfinite(oldYaw)) {
+    if (!pitchOnly && applyMovementFix && std::isfinite(oldYaw)) {
         const float fwd = base->forwardmove();
         const float left = base->leftmove();
         if (fwd != 0.0f || left != 0.0f) {
@@ -218,7 +222,7 @@ void ApplyAssistAngles(Command& cmd, float pitch, float yaw, bool applyMovementF
 
     for (auto& step : *base->mutable_subtick_moves()) {
         step.clear_pitch_delta();
-        step.clear_yaw_delta();
+        if (!pitchOnly) step.clear_yaw_delta();
     }
 
     const int historyCount = cmd.input_history_size();
@@ -227,10 +231,7 @@ void ApplyAssistAngles(Command& cmd, float pitch, float yaw, bool applyMovementF
     for (int i = 0; i < historyCount; ++i) {
         auto* historyEntry = cmd.mutable_input_history(i);
         if (historyEntry->has_view_angles() || i == attack1Idx || i == attack2Idx || i + 1 == historyCount) {
-            auto* angles = historyEntry->mutable_view_angles();
-            angles->set_x(clampedPitch);
-            angles->set_y(normYaw);
-            angles->set_z(0.0f);
+            setAngles(historyEntry->mutable_view_angles());
         }
     }
 }

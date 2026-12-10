@@ -1,6 +1,6 @@
 {
   "$schema": "https://raw.githubusercontent.com/untrustedmodders/plugify/refs/tags/v3.1.0/schemas/plugin.schema.json",
-  "version": "0.9.0",
+  "version": "0.9.1",
   "name": "imomoe_native_base",
   "description": "Shared Source 2 engine bridges for Imomoe plugins",
   "author": "Mai Ooizumi",
@@ -486,6 +486,25 @@
       "paramTypes": [
         { "name": "enabled", "type": "bool", "ref": false },
         { "name": "callback", "type": "function", "prototype": "RecoilImpulseFactor", "ref": false }
+      ],
+      "retType": { "type": "bool" }
+    },
+    {
+      "name": "HasWeaponVDataOverrideSupport",
+      "funcName": "HasWeaponVDataOverrideSupport",
+      "group": "WeaponVData",
+      "description": "Checks both fire signatures, required imports, firearm types and weapon and pawn schema fields without installing hooks.",
+      "paramTypes": [],
+      "retType": { "type": "bool" }
+    },
+    {
+      "name": "SetWeaponVDataOverrideCallback",
+      "funcName": "SetWeaponVDataOverrideCallback",
+      "group": "WeaponVData",
+      "description": "On the game thread, register one callback for equipped firearms or disable it using the same callback. Retry a refused detach after the shot returns.",
+      "paramTypes": [
+        { "name": "enabled", "type": "bool", "ref": false },
+        { "name": "callback", "type": "function", "prototype": "WeaponVDataOverrideCallback", "ref": false }
       ],
       "retType": { "type": "bool" }
     },
@@ -1521,7 +1540,7 @@
       "name": "SetCommandAssistCallback",
       "funcName": "SetCommandAssistCallback",
       "group": "Assist",
-      "description": "Registers a game-thread callback during RunPlayerCommand Pre after AttackPolicies suppression; returns action flags.",
+      "description": "Registers a game-thread callback that returns command assist flags after attack suppression during RunPlayerCommand Pre.",
       "paramTypes": [
         { "name": "enabled", "type": "bool", "ref": false },
         { "name": "callback", "type": "function", "prototype": "CommandAssistCallback", "ref": false }
@@ -1644,6 +1663,25 @@
         { "name": "controller", "type": "int32", "ref": false }
       ],
       "retType": { "type": "float" }
+    },
+    {
+      "name": "WeaponVDataOverrideCallback",
+      "funcName": "WeaponVDataOverrideCallback",
+      "description": "Receives the current VData values. Return bits 0 through 6 to override the corresponding fields in parameter order for this fire call. Bullet count is clamped to 1..16 and damage to 0..32768. Float overrides must be finite and in range: headshotMultiplier 0..100, armorRatio 0..10, penetration 0..100, range 1..32768, rangeModifier 0..1. Invalid fields are ignored individually.",
+      "paramTypes": [
+        { "name": "slot", "type": "int32", "ref": false },
+        { "name": "pawn", "type": "int32", "ref": false },
+        { "name": "controller", "type": "int32", "ref": false },
+        { "name": "weapon", "type": "int32", "ref": false },
+        { "name": "numBullets", "type": "int32", "ref": true },
+        { "name": "damage", "type": "int32", "ref": true },
+        { "name": "headshotMultiplier", "type": "float", "ref": true },
+        { "name": "armorRatio", "type": "float", "ref": true },
+        { "name": "penetration", "type": "float", "ref": true },
+        { "name": "range", "type": "float", "ref": true },
+        { "name": "rangeModifier", "type": "float", "ref": true }
+      ],
+      "retType": { "type": "uint32" }
     },
     {
       "name": "AirMoveAssist",
@@ -1806,7 +1844,7 @@
     {
       "name": "CommandAssistCallback",
       "funcName": "CommandAssistCallback",
-      "description": "Synchronous pre-command assist decision for one live player pawn after suppression masks are computed.",
+      "description": "After attack suppression, return bit 0 (ApplyAngles), bit 1 (MovementFix) and/or bit 2 (ApplyButtons). With ApplyAngles, bit 3 (PitchOnly = 1 << 3) clamps and updates pitch and clears subtick pitch_delta while preserving yaw, roll and movement, even with MovementFix.",
       "paramTypes": [
         { "name": "pawnHandle", "type": "int32", "ref": false },
         { "name": "rawButtons", "type": "uint64", "ref": false },

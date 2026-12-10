@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 #include "recoil_impulse_policy.hpp"
+#include "firearm_types.hpp"
 
 #include <limits>
 

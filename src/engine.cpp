@@ -2,13 +2,18 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 #include "engine.hpp"
+#include "entity_handle.hpp"
+#include "firearm_types.hpp"
 
 #include <cstring>
+#include <limits>
 #include <map>
 #include <set>
+#include <span>
 #include <string>
 
 #include <entity2/entityidentity.h>
+#include <entity2/entityinstance.h>
 #include <entity2/entitynetwork.h>
 
 namespace funrounds::native::detail {
@@ -190,6 +195,29 @@ ISchemaSystemTypeScope* ServerSchema() noexcept {
     return g_serverSchema;
 }
 
+bool FirearmTypes::resolve() {
+    auto* scope = ServerSchema();
+    const auto* types = scope ? scope->FindDeclaredEnum("CSWeaponType").Get() : nullptr;
+    if (!types || types->m_nSize != sizeof(std::uint32_t) || !types->m_pEnumerators) {
+        MissingSchema("CSWeaponType", {});
+        return false;
+    }
+    const auto entries = std::span(types->m_pEnumerators, types->m_nEnumeratorCount);
+    for (std::size_t i = 0; i < names.size(); ++i) {
+        const auto name = std::string_view{names[i]};
+        const auto entry = std::ranges::find_if(entries, [name](const auto& value) {
+            return value.m_pszName && name == value.m_pszName;
+        });
+        if (entry == entries.end() || entry->m_nValue < 0 ||
+            static_cast<std::uint64_t>(entry->m_nValue) > std::numeric_limits<std::uint32_t>::max()) {
+            MissingSchema("CSWeaponType", name);
+            return false;
+        }
+        values[i] = static_cast<std::uint32_t>(entry->m_nValue);
+    }
+    return true;
+}
+
 void MissingSchema(std::string_view className, std::string_view field, std::source_location caller) noexcept {
     // An uninitialized type scope is a readiness condition, not a missing field.
     if (g_serverSchema) ReportProbeFailure(caller, "missing schema:", className, field);
@@ -275,6 +303,27 @@ bool IsPlayerPawn(std::int32_t handle) noexcept {
 
 bool IsPlayerController(std::int32_t handle) noexcept {
     return handle != -1 && __s2sdk_IsEntityPlayerController && s2sdk::IsEntityPlayerController(handle);
+}
+
+bool ResolvePlayerIdentity(std::byte* pawn, SchemaField controllerField, std::int32_t& outSlot,
+                           std::int32_t& outPawnHandle, std::int32_t& outControllerHandle) {
+    if (!pawn) return false;
+    const auto pawnHandle = HandleFromEntity(pawn);
+    if (!IsPlayerPawn(pawnHandle)) return false;
+    std::uint32_t owner{};
+    std::memcpy(&owner, pawn + controllerField.offset, sizeof(owner));
+    const auto controllerHandle = ToApiHandle(owner);
+    auto* controller = static_cast<CEntityInstance*>(EntityFromHandle(controllerHandle));
+    if (!controller) return false;
+    const auto slot = controller->GetRefEHandle().GetEntryIndex() - 1;
+    if (slot < 0 || slot >= s2sdk::GetMaxClients() || !s2sdk::IsClientInGame(slot) ||
+        s2sdk::PlayerSlotToEntHandle(slot) != controllerHandle || s2sdk::GetClientPawn(slot) != pawn) {
+        return false;
+    }
+    outSlot = slot;
+    outPawnHandle = pawnHandle;
+    outControllerHandle = controllerHandle;
+    return true;
 }
 
 } // namespace funrounds::native::detail

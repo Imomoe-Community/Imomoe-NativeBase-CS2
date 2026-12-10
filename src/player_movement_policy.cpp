@@ -88,30 +88,9 @@ std::byte* MovementPawn(std::byte* services) {
     return reinterpret_cast<std::byte*>(chain->GetObject());
 }
 
-bool ResolvePlayerIdentity(std::byte* pawn, std::int32_t& outSlot, std::int32_t& outPawnHandle,
-                           std::int32_t& outControllerHandle) {
-    if (!pawn) return false;
-    const auto pawnHandle = HandleFromEntity(pawn);
-    if (!IsPlayerPawn(pawnHandle)) return false;
-    std::uint32_t owner{};
-    std::memcpy(&owner, pawn + g_state.controller.offset, sizeof(owner));
-    const auto controllerHandle = ToApiHandle(owner);
-    auto* controller = static_cast<CEntityInstance*>(EntityFromHandle(controllerHandle));
-    if (!controller) return false;
-    const auto slot = controller->GetRefEHandle().GetEntryIndex() - 1;
-    if (slot < 0 || slot >= s2sdk::GetMaxClients() || !s2sdk::IsClientInGame(slot) ||
-        s2sdk::PlayerSlotToEntHandle(slot) != controllerHandle || s2sdk::GetClientPawn(slot) != pawn) {
-        return false;
-    }
-    outSlot = slot;
-    outPawnHandle = pawnHandle;
-    outControllerHandle = controllerHandle;
-    return true;
-}
-
 bool Eligible(std::byte* pawn, Eligibility eligible) {
     std::int32_t slot{}, pawnHandle{}, controllerHandle{};
-    return eligible && ResolvePlayerIdentity(pawn, slot, pawnHandle, controllerHandle) &&
+    return eligible && ResolvePlayerIdentity(pawn, g_state.controller, slot, pawnHandle, controllerHandle) &&
            eligible(slot, pawnHandle, controllerHandle);
 }
 
@@ -421,7 +400,7 @@ Result WeaponNoSpreadGate(polyhook::HookHandle, polyhook::ParametersHandle param
         std::memcpy(&ownerBits, weapon + g_state.ownerEntity.offset, sizeof(ownerBits));
         auto* pawn = static_cast<std::byte*>(EntityFromHandle(ToApiHandle(ownerBits)));
         std::int32_t slot{}, pawnHandle{}, controllerHandle{};
-        if (!ResolvePlayerIdentity(pawn, slot, pawnHandle, controllerHandle)) return Result::Ignored;
+        if (!ResolvePlayerIdentity(pawn, g_state.controller, slot, pawnHandle, controllerHandle)) return Result::Ignored;
         const auto overrideValue = NormalizeTriStateBool(g_state.noSpreadQuery(slot, pawnHandle, controllerHandle));
         if (overrideValue.has_value()) {
             (void)SwapBoolSlot(g_state.noSpreadRef, *overrideValue, g_noSpread.swap);
@@ -518,7 +497,7 @@ Result MovementConVarGate(polyhook::HookHandle, polyhook::ParametersHandle param
         if (!params || !g_state.movementConVarQuery || !g_state.movementConVarRefs[0]) return Result::Ignored;
         auto* services = static_cast<std::byte*>(polyhook::GetArgument<void*>(params, 0));
         std::int32_t slot{}, pawnHandle{}, controllerHandle{};
-        if (!ResolvePlayerIdentity(MovementPawn(services), slot, pawnHandle, controllerHandle)) return Result::Ignored;
+        if (!ResolvePlayerIdentity(MovementPawn(services), g_state.controller, slot, pawnHandle, controllerHandle)) return Result::Ignored;
 
         bool enableBunnyhop = false;
         bool accelUseWeaponSpeed = false;
