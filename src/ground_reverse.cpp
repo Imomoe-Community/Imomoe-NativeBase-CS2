@@ -159,11 +159,14 @@ bool RemoveGroundHook() noexcept;
 
 bool InstallGroundHook() {
     if (!RequiredImportsAvailable()) return false;
-    void* const address = GroundCallsiteAddress();
-    if (!address || !ResolveGroundIdentitySchema()) return false;
     DetourSlot slot(g_state.address, g_state.hook);
     try {
-        if (!slot.Acquire(address, [&] { return polyhook::HookDetour2(address, kHookName); })) return false;
+        if (!slot.Refresh()) return false;
+        if (!g_state.hook) {
+            void* const address = GroundCallsiteAddress();
+            if (!address || !ResolveGroundIdentitySchema()) return false;
+            if (!slot.Acquire(address, [&] { return polyhook::HookDetour2(address, kHookName); })) return false;
+        }
         if (!slot.Add(polyhook::CallbackType::Pre, GroundReversePre)) {
             (void)RemoveGroundHook();
             return false;
@@ -189,7 +192,9 @@ bool RemoveGroundHook() noexcept {
 
 bool HasGroundReverseSupport() noexcept {
     try {
-        return RequiredImportsAvailable() && GroundCallsiteAddress() && ResolveGroundIdentitySchema();
+        DetourSlot slot(g_state.address, g_state.hook);
+        return RequiredImportsAvailable() && slot.Refresh() &&
+               (g_state.hook || (GroundCallsiteAddress() && ResolveGroundIdentitySchema()));
     } catch (...) {
         return false;
     }

@@ -251,7 +251,8 @@ else()
 endif()
 
 if(FUNROUNDS_NATIVE_BUILD_TESTS)
-    foreach(test IN ITEMS interaction_owner_test private_volume_test custom_hud_menu_backend_test)
+    foreach(test IN ITEMS interaction_owner_test private_volume_test custom_hud_menu_backend_test
+                          ground_reverse_hook_test)
         add_executable(${test}
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/${test}.cpp"
             "${FUNROUNDS_PLUGIFY_INCLUDE_DIR}/polyhook/polyhook.cpp"
