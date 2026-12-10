@@ -35,6 +35,7 @@ struct TouchHook {
     TouchCallbackSlot callbacks;
     unsigned dispatchDepth{};
     bool detachPending{};
+    bool detachFailureReported{};
 };
 
 // Touch consumers can register another implementation while this record is in use.
@@ -308,7 +309,9 @@ bool HookTouch(std::int32_t entityHandle, EntityTouchPreCallback callback) {
                     polyhook::IsCallbackRegistered(existing->handle, polyhook::CallbackType::Pre, TouchPre);
             }
         }
-        if (!existing->callbackRegistered && !alreadySubscribed) {
+        if (existing->callbackRegistered) {
+            existing->detachFailureReported = false;
+        } else if (!alreadySubscribed) {
             RemoveCallback(*existing, callback);
         }
         return existing->callbackRegistered;
@@ -539,15 +542,18 @@ void FlushDeferredTouchDetaches() noexcept {
     for (auto it = g_hooks.begin(); it != g_hooks.end();) {
         auto& record = **it;
         if (record.detachPending && !record.dispatchDepth) {
-            record.detachPending = false;
-            if (!record.callbacks.load(std::memory_order_acquire)) {
-                if (RemoveHook(record)) {
-                    it = g_hooks.erase(it);
-                    continue;
+            if (record.callbacks.load(std::memory_order_acquire)) {
+                record.detachPending = false;
+            } else if (RemoveHook(record)) {
+                it = g_hooks.erase(it);
+                continue;
+            } else {
+                g_deferredDetachReady = true;
+                if (!std::exchange(record.detachFailureReported, true)) {
+                    char message[128];
+                    std::snprintf(message, sizeof(message), "Deferred Touch detach failed for hook %p; retained for retry", record.handle);
+                    plg::Log(message, plg::Severity::Warning, plg::source_location::current());
                 }
-                char message[128];
-                std::snprintf(message, sizeof(message), "Deferred Touch detach failed for hook %p; retained for retry", record.handle);
-                plg::Log(message, plg::Severity::Warning, plg::source_location::current());
             }
         }
         ++it;

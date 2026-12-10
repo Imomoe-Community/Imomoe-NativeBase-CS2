@@ -28,8 +28,8 @@ void* secondTable[]{&second};
 struct Entity { void** table; } entities[]{{firstTable}, {secondTable}};
 enum class Resubscribe { Never, OnUnwind, BeforeUpdate };
 Resubscribe resubscribe{};
-bool failNextAllocation{}, testAllocation{}, failUnhook{};
-int calls{}, originalCalls{};
+bool failNextAllocation{}, testAllocation{};
+int calls{}, originalCalls{}, unhookFailuresLeft{}, warnings{};
 
 void Check(bool value, const char* message) {
     if (!value) { std::cerr << message << '\n'; std::exit(1); }
@@ -105,7 +105,10 @@ int main() {
     __polyhook_UnhookDetour = [](void* impl) {
         auto& state = *static_cast<Implementation*>(impl);
         Check(!state.inFlight, "destroyed an in-flight detour");
-        if (impl == &first && failUnhook) return false;
+        if (impl == &first && unhookFailuresLeft > 0) {
+            --unhookFailuresLeft;
+            return false;
+        }
         state.hooked = false;
         return true;
     };
@@ -129,9 +132,17 @@ int main() {
 
     resubscribe = Resubscribe::Never;
     Check(HookTouch(1, Self) && Fire() == Result::Ignored, "could not queue the final detach");
-    failUnhook = true;
+    plg::Log = [](std::string_view, plg::Severity severity, const plg::source_location&) {
+        if (severity == plg::Severity::Warning) ++warnings;
+    };
+    unhookFailuresLeft = 2;
     FlushDeferredTouchDetaches();
     Check(first.hooked && !first.pre, "failed deferred detach lost ownership or left a live callback");
-    failUnhook = false;
-    Check(UnhookTouch(Self) && !first.hooked && UnhookTouch(Other), "failed deferred detach was not retryable");
+    FlushDeferredTouchDetaches();
+    Check(unhookFailuresLeft == 0, "did not retry on the next update");
+    Check(warnings == 1, "repeated detach failure should warn once");
+    FlushDeferredTouchDetaches();
+    Check(!first.hooked, "next update did not finish the pending detach");
+    Check(second.hooked, "retry detached an unrelated implementation");
+    Check(UnhookTouch(Other) && !second.hooked, "final unsubscribe leaked the other detour");
 }
