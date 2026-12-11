@@ -137,6 +137,12 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
+    env:
+      TAG: ${{ needs.prepare.outputs.tag }}
+      BASE_VERSION: ${{ needs.prepare.outputs.base_version }}
+      SOURCE_SHA: ${{ needs.prepare.outputs.source_sha }}
+      TAG_EXISTS: ${{ needs.prepare.outputs.tag_exists }}
+      IS_PRERELEASE: ${{ needs.prepare.outputs.prerelease }}
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -147,79 +153,47 @@ jobs:
           merge-multiple: true
       - name: Verify archives and generate SHA256SUMS.txt
         shell: bash
+        working-directory: release-assets
         run: |
           set -euo pipefail
-          shopt -s nullglob
-          zips=(release-assets/*.zip)
-          if (( ${#zips[@]} < 4 )); then
-            echo "Expected at least 4 release ZIPs, got ${#zips[@]}" >&2
-            ls -la release-assets >&2
-            exit 1
-          fi
-          (cd release-assets && LC_ALL=C sha256sum *.zip > SHA256SUMS.txt)
-          cat release-assets/SHA256SUMS.txt
-      - id: notes
-        name: Extract release notes from CHANGELOG.md
-        env:
-          TAG: ${{ needs.prepare.outputs.tag }}
-          BASE_VERSION: ${{ needs.prepare.outputs.base_version }}
-          IS_PRERELEASE: ${{ needs.prepare.outputs.prerelease }}
-          SOURCE_SHA: ${{ needs.prepare.outputs.source_sha }}
+          export LC_ALL=C
+          shopt -s dotglob
+          sdk=$(jq -er '"s2sdk-fork-\(.version)-\(.commit[:7])"' ../runtime/s2sdk.json)
+          expected=("imomoe-native-base-$BASE_VERSION-"{linux,windows}-x64.zip "$sdk-"{linux,windows}-x64.zip)
+          diff -u <(printf '%s\n' "${expected[@]}") <(printf '%s\n' *)
+          sha256sum "${expected[@]}" | tee SHA256SUMS.txt
+
+      - name: Extract release notes from CHANGELOG.md
         run: |
           python3 - <<'PY'
           import os
           import re
           from pathlib import Path
 
-          tag = os.environ["TAG"]
-          base_version = os.environ["BASE_VERSION"]
-          is_pre = os.environ["IS_PRERELEASE"] == "true"
-          short_sha = os.environ["SOURCE_SHA"][:7]
-
-          section_lines = None
+          version = re.escape(os.environ["BASE_VERSION"])
           changelog = Path("CHANGELOG.md")
-          if changelog.is_file():
-              heading_re = re.compile(rf"^##\s+\[{re.escape(base_version)}\](?:\s|$).*")
-              next_re = re.compile(r"^##\s+\[")
-              lines = changelog.read_text(encoding="utf-8").splitlines()
-              collecting = False
-              collected = []
+          lines = iter(changelog.read_text(encoding="utf-8").splitlines()) if changelog.is_file() else iter(())
+          section = []
+          if any(re.match(rf"^##\s+\[{version}\](?:\s|$)", line) for line in lines):
               for line in lines:
-                  if not collecting:
-                      if heading_re.match(line):
-                          collecting = True
-                  else:
-                      if next_re.match(line):
-                          break
-                      collected.append(line)
-              if collecting:
-                  while collected and (not collected[0].strip()):
-                      collected.pop(0)
-                  while collected and (not collected[-1].strip() or collected[-1].strip() == "---"):
-                      collected.pop()
-                  if collected:
-                      section_lines = collected
+                  if re.match(r"^##\s+\[", line):
+                      break
+                  if section or line.strip():
+                      section.append(line)
+          while section and section[-1].strip() in ("", "---"):
+              section.pop()
 
-          has_notes = section_lines is not None
-          if has_notes:
-              body = "\n".join(section_lines) + "\n"
-              if is_pre:
-                  banner = f"> **Pre-release / 预发布版本** — Automatically built from `{tag}` (`{short_sha}`).\n\n"
-                  body = banner + body
-              Path("release-notes.md").write_text(body, encoding="utf-8")
-
-          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8", newline="\n") as out:
-              out.write(f"has_notes={'true' if has_notes else 'false'}\n")
-          print(f"Extracted CHANGELOG section for {base_version}: {has_notes}")
+          if section and os.environ["IS_PRERELEASE"] == "true":
+              tag, sha = os.environ["TAG"], os.environ["SOURCE_SHA"][:7]
+              section[:0] = [f"> **Pre-release / 预发布版本** — Automatically built from `{tag}` (`{sha}`).", ""]
+          (Path(os.environ["RUNNER_TEMP"]) / "release-notes.md").write_text(
+              "".join(line + "\n" for line in section), encoding="utf-8"
+          )
           PY
+
       - name: Create or replace Draft GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TAG: ${{ needs.prepare.outputs.tag }}
-          SOURCE_SHA: ${{ needs.prepare.outputs.source_sha }}
-          TAG_EXISTS: ${{ needs.prepare.outputs.tag_exists }}
-          IS_PRERELEASE: ${{ needs.prepare.outputs.prerelease }}
-          HAS_NOTES: ${{ steps.notes.outputs.has_notes }}
         run: |
           set -euo pipefail
           python3 - <<'PY'
@@ -229,12 +203,13 @@ jobs:
 
           repo = os.environ["GITHUB_REPOSITORY"]
           tag = os.environ["TAG"]
-          raw = subprocess.check_output(
-              ["gh", "api", "--paginate", "--slurp", f"repos/{repo}/releases?per_page=100"],
-              text=True,
-          )
-          pages = json.loads(raw) if raw.strip() else []
-          releases = [item for page in pages for item in page] if pages and isinstance(pages[0], list) else pages
+          pages = json.loads(subprocess.check_output(
+              ["gh", "api", "--paginate", "--slurp", f"repos/{repo}/releases?per_page=100"]
+          ))
+          matching = [rel for page in pages for rel in page if rel["tag_name"] == tag]
+          if any(not rel["draft"] for rel in matching):
+              raise SystemExit(f"Published release already exists for {tag}; refusing to overwrite")
+
           ref = f"refs/tags/{tag}"
           peeled = f"{ref}^{{}}"
           remote = subprocess.run(
@@ -251,17 +226,8 @@ jobs:
           if current_sha is None and os.environ["TAG_EXISTS"] == "true":
               raise SystemExit(f"Release tag {tag} was deleted after the build started")
 
-          for rel in releases:
-              if rel.get("tag_name") == tag:
-                  if not rel.get("draft"):
-                      raise SystemExit(
-                          f"Published release already exists for {tag} (id={rel.get('id')}); refusing to overwrite"
-                      )
-                  subprocess.run(
-                      ["gh", "api", "-X", "DELETE", f"repos/{repo}/releases/{rel['id']}"],
-                      check=True,
-                  )
-                  print(f"Deleted existing draft release id={rel['id']} for {tag}")
+          for rel in matching:
+              subprocess.run(["gh", "api", "-X", "DELETE", f"repos/{repo}/releases/{rel['id']}"], check=True)
           PY
 
           args=("$TAG" release-assets/* --draft --title "$TAG")
@@ -273,8 +239,8 @@ jobs:
           if [[ "$IS_PRERELEASE" == "true" ]]; then
             args+=(--prerelease)
           fi
-          if [[ "$HAS_NOTES" == "true" ]]; then
-            args+=(--notes-file release-notes.md)
+          if [[ -s "$RUNNER_TEMP/release-notes.md" ]]; then
+            args+=(--notes-file "$RUNNER_TEMP/release-notes.md")
           else
             args+=(--generate-notes)
           fi
