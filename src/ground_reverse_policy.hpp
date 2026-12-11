@@ -3,27 +3,9 @@
 
 #pragma once
 
-#include <cstdint>
 #include <cmath>
 
 namespace funrounds::native::detail {
-
-enum class GroundControlSource : std::uint8_t {
-    Unresolved,
-    Bot,
-    Human,
-};
-
-struct GroundControlIdentity {
-    std::int32_t pawnHandle{-1};
-    std::int32_t currentControllerHandle{-1};
-    std::int32_t slotControllerHandle{-1};
-    const void* pawn{};
-    const void* slotPawn{};
-    std::int32_t exactSlotMatches{};
-    bool clientInGame{};
-    bool fakeClient{};
-};
 
 constexpr void ReverseHorizontalWish(float (&direction)[3]) noexcept {
     direction[0] = -direction[0];
@@ -49,15 +31,6 @@ void SetGroundReverseAccelerationRegister(RegisterType xmm0,
 
 inline bool IsValidGroundReverseAcceleration(float acceleration) noexcept {
     return std::isfinite(acceleration) && acceleration > 0.0F;
-}
-
-constexpr GroundControlSource ClassifyGroundControlSource(const GroundControlIdentity& identity) noexcept {
-    if (identity.pawnHandle == -1 || identity.currentControllerHandle == -1 ||
-        identity.currentControllerHandle != identity.slotControllerHandle || !identity.pawn ||
-        identity.slotPawn != identity.pawn || identity.exactSlotMatches != 1 || !identity.clientInGame) {
-        return GroundControlSource::Unresolved;
-    }
-    return identity.fakeClient ? GroundControlSource::Bot : GroundControlSource::Human;
 }
 
 } // namespace funrounds::native::detail

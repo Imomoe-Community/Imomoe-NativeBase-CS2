@@ -56,53 +56,6 @@ void linux_image_requires_a_readable_load_segment() {
     require(!ContainsReadableImageRange(headers, count, 0x4000, 8));
 }
 
-void ground_control_requires_current_controller_identity() {
-    using funrounds::native::detail::ClassifyGroundControlSource;
-    using funrounds::native::detail::GroundControlIdentity;
-    using funrounds::native::detail::GroundControlSource;
-
-    int pawn = 0;
-    int otherPawn = 0;
-    const GroundControlIdentity human{
-        .pawnHandle = 17,
-        .currentControllerHandle = 21,
-        .slotControllerHandle = 21,
-        .pawn = &pawn,
-        .slotPawn = &pawn,
-        .exactSlotMatches = 1,
-        .clientInGame = true,
-        .fakeClient = false,
-    };
-    require(ClassifyGroundControlSource(human) == GroundControlSource::Human);
-
-    auto bot = human;
-    bot.currentControllerHandle = 22;
-    bot.slotControllerHandle = 22;
-    bot.fakeClient = true;
-    require(ClassifyGroundControlSource(bot) == GroundControlSource::Bot);
-
-    auto staleTakeover = bot;
-    staleTakeover.currentControllerHandle = 22;
-    staleTakeover.slotControllerHandle = 21;
-    require(ClassifyGroundControlSource(staleTakeover) == GroundControlSource::Unresolved);
-
-    auto reusedController = human;
-    reusedController.slotControllerHandle = 23;
-    require(ClassifyGroundControlSource(reusedController) == GroundControlSource::Unresolved);
-
-    auto reusedPawn = human;
-    reusedPawn.slotPawn = &otherPawn;
-    require(ClassifyGroundControlSource(reusedPawn) == GroundControlSource::Unresolved);
-
-    auto duplicate = human;
-    duplicate.exactSlotMatches = 2;
-    require(ClassifyGroundControlSource(duplicate) == GroundControlSource::Unresolved);
-
-    auto disconnected = human;
-    disconnected.clientInGame = false;
-    require(ClassifyGroundControlSource(disconnected) == GroundControlSource::Unresolved);
-}
-
 void ground_reverse_changes_only_horizontal_human_wish() {
     float direction[3]{1.0F, -2.0F, 3.0F};
     funrounds::native::detail::ReverseHorizontalWish(direction);
@@ -402,7 +355,6 @@ void projectile_head_trace_segment_validates_and_clamps() {
 int main() {
     handle_bits_round_trip();
     linux_image_requires_a_readable_load_segment();
-    ground_control_requires_current_controller_identity();
     ground_reverse_changes_only_horizontal_human_wish();
     ground_reverse_sets_the_acceleration_argument_for_the_platform_abi();
     ground_reverse_requires_positive_finite_acceleration();

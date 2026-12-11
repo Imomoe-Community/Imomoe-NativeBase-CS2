@@ -27,6 +27,12 @@ constexpr char kHookName[] = "FunRounds::GroundReverseAccelerationCallsite";
 constexpr std::int32_t kInvalidHandle = -1;
 constexpr float kDefaultAcceleration = 5.5F;
 
+enum class GroundControlSource : std::uint8_t {
+    Unresolved,
+    Bot,
+    Human,
+};
+
 struct GroundReverseState {
     void* address{};
     polyhook::HookHandle hook{};
@@ -102,21 +108,18 @@ T ReadField(const void* object, std::int32_t offset) noexcept {
     return value;
 }
 
-bool ResolveCurrentControl(void* movement,
-                           std::int32_t& pawnHandle,
-                           GroundControlSource& source) noexcept {
-    source = GroundControlSource::Unresolved;
+GroundControlSource ResolveCurrentControl(void* movement) noexcept {
     if (!movement || !ResolveGroundIdentitySchema()) {
-        return false;
+        return GroundControlSource::Unresolved;
     }
 
     auto* const movementOwner = reinterpret_cast<CNetworkVarChainer*>(
         static_cast<std::byte*>(movement) + g_state.movementOwnerChain.offset);
     void* pawn = movementOwner->GetObject();
-    pawnHandle = HandleFromEntity(pawn);
+    const auto pawnHandle = HandleFromEntity(pawn);
     if (!pawn || pawnHandle == kInvalidHandle || !IsPlayerPawn(pawnHandle) ||
         HandleFromEntity(pawn) != pawnHandle || EntityFromHandle(pawnHandle) != pawn) {
-        return false;
+        return GroundControlSource::Unresolved;
     }
 
     const auto controllerBits = ReadField<std::uint32_t>(pawn, g_state.pawnController.offset);
@@ -124,35 +127,24 @@ bool ResolveCurrentControl(void* movement,
     void* const controller = EntityFromHandle(currentControllerHandle);
     if (currentControllerHandle == kInvalidHandle || !controller || !IsPlayerController(currentControllerHandle) ||
         HandleFromEntity(controller) != currentControllerHandle) {
-        return false;
+        return GroundControlSource::Unresolved;
     }
 
     const auto maxClients = s2sdk::GetMaxClients();
     if (maxClients <= 0) {
-        return false;
+        return GroundControlSource::Unresolved;
     }
     const auto controllerRefHandle = static_cast<CEntityInstance*>(controller)->GetRefEHandle();
     const std::int32_t slot = controllerRefHandle.GetEntryIndex() - 1;
     if (controllerRefHandle.ToInt() != ToNativeHandle(currentControllerHandle) || slot < 0 || slot >= maxClients ||
         !s2sdk::IsClientInGame(slot) || s2sdk::PlayerSlotToEntHandle(slot) != currentControllerHandle) {
-        return false;
+        return GroundControlSource::Unresolved;
     }
     void* const slotPawn = s2sdk::GetClientPawn(slot);
     if (slotPawn != pawn || HandleFromEntity(slotPawn) != pawnHandle) {
-        return false;
+        return GroundControlSource::Unresolved;
     }
-    const GroundControlIdentity identity{
-        .pawnHandle = pawnHandle,
-        .currentControllerHandle = currentControllerHandle,
-        .slotControllerHandle = currentControllerHandle,
-        .pawn = pawn,
-        .slotPawn = slotPawn,
-        .exactSlotMatches = 1,
-        .clientInGame = true,
-        .fakeClient = s2sdk::IsFakeClient(slot),
-    };
-    source = ClassifyGroundControlSource(identity);
-    return source != GroundControlSource::Unresolved;
+    return s2sdk::IsFakeClient(slot) ? GroundControlSource::Bot : GroundControlSource::Human;
 }
 
 bool RemoveGroundHook() noexcept;
@@ -251,9 +243,8 @@ polyhook::ResultType GroundReversePre(polyhook::HookHandle,
         void* const movement = polyhook::GetRegister<void*>(registers, polyhook::RegisterType::RDI);
         float* const wishDirection = polyhook::GetRegister<float*>(registers, polyhook::RegisterType::RDX);
 #endif
-        std::int32_t pawnHandle = kInvalidHandle;
-        GroundControlSource source = GroundControlSource::Unresolved;
-        if (!ResolveCurrentControl(movement, pawnHandle, source)) {
+        const auto source = ResolveCurrentControl(movement);
+        if (source == GroundControlSource::Unresolved) {
             return polyhook::ResultType::Ignored;
         }
         if (source == GroundControlSource::Human) {
