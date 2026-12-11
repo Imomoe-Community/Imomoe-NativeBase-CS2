@@ -219,9 +219,9 @@ bool AttachAttackFilter() {
     return true;
 }
 
-bool DetachAssistAudioHooks() {
+bool DetachAssistAudioHooks(bool detachFireBullets, bool detachCommandPost) {
     bool eventClean = true;
-    if (g_fireBulletsHookAttached) {
+    if (detachFireBullets && g_fireBulletsHookAttached) {
         if (g_gameEventSystem && __polyhook_FindVirtual2 && __polyhook_IsCallbackRegistered && __polyhook_RemoveCallback) {
             auto postEvent = static_cast<PostEventAbstractFn>(&IGameEventSystem::PostEventAbstract);
             const auto eventHook = polyhook::FindVirtual2(g_gameEventSystem, reinterpret_cast<void*&>(postEvent));
@@ -237,9 +237,8 @@ bool DetachAssistAudioHooks() {
         }
     }
     bool postClean = true;
-    if (g_assistPostAttached) {
-        DetourSlot slot(entry, hook);
-        postClean = slot.Remove(Phase::Post, FinishAssistCommandScope) && slot.Release();
+    if (detachCommandPost && g_assistPostAttached) {
+        postClean = DetourSlot(entry, hook).Remove(Phase::Post, FinishAssistCommandScope);
         if (postClean) {
             g_assistPostAttached = false;
         }
@@ -253,25 +252,16 @@ bool DetachAssistAudioHooks() {
 bool AttachAssistAudioHooks() {
     if (!ResolveCommandAssistSupport() || !AcquireCommandHook(Resolve())) return false;
     if (!g_assistPostAttached) {
-        if (!DetourSlot(entry, hook).Add(Phase::Post, FinishAssistCommandScope)) {
-            (void)DetachAssistAudioHooks();
-            return false;
-        }
+        if (!DetourSlot(entry, hook).Add(Phase::Post, FinishAssistCommandScope)) return false;
         g_assistPostAttached = true;
     }
     if (!g_fireBulletsHookAttached) {
         const auto eventHook = ResolvePostEventHook();
-        if (!eventHook) {
-            (void)DetachAssistAudioHooks();
-            return false;
-        }
+        if (!eventHook) return false;
         if (!polyhook::IsCallbackRegistered(eventHook, Phase::Pre, RestoreSynthesizedFireBullets)) {
             (void)polyhook::AddCallback(eventHook, Phase::Pre, RestoreSynthesizedFireBullets);
         }
-        if (!polyhook::IsCallbackRegistered(eventHook, Phase::Pre, RestoreSynthesizedFireBullets)) {
-            (void)DetachAssistAudioHooks();
-            return false;
-        }
+        if (!polyhook::IsCallbackRegistered(eventHook, Phase::Pre, RestoreSynthesizedFireBullets)) return false;
         g_fireBulletsHookAttached = true;
     }
     gameThread = std::this_thread::get_id();
@@ -312,8 +302,10 @@ bool ShutdownAttackInputFilter() noexcept {
 bool ShutdownCommandAssist() noexcept {
     try {
         const bool policyClean = attackPolicies.SetAssist(nullptr, AttachAttackFilter, DetachAttackFilter);
-        const bool audioClean = DetachAssistAudioHooks();
-        return policyClean && audioClean;
+        const bool hadCommandPost = g_assistPostAttached;
+        const bool audioClean = DetachAssistAudioHooks(true, true);
+        const bool commandClean = !hadCommandPost || (!g_assistPostAttached && DetourSlot(entry, hook).Release());
+        return policyClean && audioClean && commandClean;
     } catch (...) {
         return false;
     }
@@ -395,14 +387,25 @@ extern "C" PLUGIN_API bool SetCommandAssistCallback(
         if (!enabled) {
             return ShutdownCommandAssist();
         }
-        if (!callback || !AttachAssistAudioHooks()) {
-            return false;
+        if (!callback) return false;
+        if (const auto current = attackPolicies.Assist()) return current == callback;
+
+        const auto* previousEntry = entry;
+        const auto previousHook = hook;
+        const bool hadFireBullets = g_fireBulletsHookAttached;
+        const bool hadCommandPost = g_assistPostAttached;
+        try {
+            if (AttachAssistAudioHooks() && attackPolicies.SetAssist(callback, AttachAttackFilter, DetachAttackFilter)) {
+                return true;
+            }
+        } catch (...) {
+            // Roll back the partial registration below.
         }
-        if (!attackPolicies.SetAssist(callback, AttachAttackFilter, DetachAttackFilter)) {
-            (void)DetachAssistAudioHooks();
-            return false;
+        (void)DetachAssistAudioHooks(!hadFireBullets, !hadCommandPost);
+        if (!g_assistPostAttached && (entry != previousEntry || hook != previousHook)) {
+            (void)DetourSlot(entry, hook).Release();
         }
-        return true;
+        return false;
     } catch (...) {
         return false;
     }
