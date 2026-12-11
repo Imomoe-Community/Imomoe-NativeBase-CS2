@@ -85,13 +85,18 @@ int main() {
     Check(SetCommandAssistCallback(true, First), "initial command assist registration failed");
     const int incumbentEventLookups = eventLookups;
     Check(!SetCommandAssistCallback(true, Second), "competing assist callback was accepted");
+    Check(SetCommandAssistCallback(false, Second), "rejected assist owner could not finish cleanup");
+    Check(native::attackPolicies.Assist() == First, "non-owner cleanup removed the incumbent assist callback");
     Check(__polyhook_IsCallbackRegistered(&runCommand, Phase::Post, native::FinishAssistCommandScope) &&
           __polyhook_IsCallbackRegistered(&postEvent, Phase::Pre, native::RestoreSynthesizedFireBullets),
-          "competing registration detached the incumbent's audio hooks");
+          "competing assist registration or cleanup detached the incumbent's audio hooks");
     Check(SetCommandAssistCallback(true, First) && eventLookups == incumbentEventLookups,
           "existing assist ownership did not short-circuit before hook lookup");
-    Check(SetCommandAssistCallback(false, nullptr) && !commandDetoured && postEvent.callbacks.empty(),
+    Check(SetCommandAssistCallback(false, First) && !commandDetoured && postEvent.callbacks.empty(),
           "owner disable did not release its hooks");
+    Check(SetCommandAssistCallback(true, First), "assist registration after owner disable failed");
+    Check(SetCommandAssistCallback(false, nullptr) && !commandDetoured && postEvent.callbacks.empty(),
+          "unconditional disable did not release the assist hooks");
 
     rejectAdd = native::FinishAssistCommandScope;
     Check(!SetCommandAssistCallback(true, First) && !commandDetoured,

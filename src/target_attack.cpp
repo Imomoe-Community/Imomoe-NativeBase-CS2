@@ -384,11 +384,13 @@ extern "C" PLUGIN_API bool SetCommandAssistCallback(
     bool enabled, funrounds::native::detail::CommandAssist callback) noexcept {
     try {
         using namespace funrounds::native::detail;
+        const auto current = attackPolicies.Assist();
         if (!enabled) {
+            if (callback && current && current != callback) return true;
             return ShutdownCommandAssist();
         }
         if (!callback) return false;
-        if (const auto current = attackPolicies.Assist()) return current == callback;
+        if (current) return current == callback;
 
         const auto* previousEntry = entry;
         const auto previousHook = hook;

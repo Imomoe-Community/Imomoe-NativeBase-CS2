@@ -151,18 +151,6 @@ jobs:
         with:
           path: release-assets
           merge-multiple: true
-      - name: Verify archives and generate SHA256SUMS.txt
-        shell: bash
-        working-directory: release-assets
-        run: |
-          set -euo pipefail
-          export LC_ALL=C
-          shopt -s dotglob
-          sdk=$(jq -er '"s2sdk-fork-\(.version)-\(.commit[:7])"' ../runtime/s2sdk.json)
-          expected=("imomoe-native-base-$BASE_VERSION-"{linux,windows}-x64.zip "$sdk-"{linux,windows}-x64.zip)
-          diff -u <(printf '%s\n' "${expected[@]}") <(printf '%s\n' *)
-          sha256sum "${expected[@]}" | tee SHA256SUMS.txt
-
       - name: Extract release notes from CHANGELOG.md
         run: |
           python3 - <<'PY'
@@ -191,11 +179,35 @@ jobs:
           )
           PY
 
-      - name: Create or replace Draft GitHub Release
+      - name: Create or replace and verify the draft release
+        shell: bash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
+
+          sdk=$(jq -er '"s2sdk-fork-\(.version)-\(.commit[:7])"' runtime/s2sdk.json)
+          archives=(
+            "imomoe-native-base-$BASE_VERSION-linux-x64.zip"
+            "imomoe-native-base-$BASE_VERSION-windows-x64.zip"
+            "$sdk-linux-x64.zip"
+            "$sdk-windows-x64.zip"
+          )
+          (
+            cd release-assets
+            shopt -s dotglob nullglob
+            files=(*)
+            if (( ${#files[@]} != ${#archives[@]} )) ||
+               [[ ! -f "${archives[0]}" || ! -f "${archives[1]}" ||
+                  ! -f "${archives[2]}" || ! -f "${archives[3]}" ]]; then
+              printf 'Expected exactly these release archives: %s\n' "${archives[*]}" >&2
+              ls -la >&2
+              exit 1
+            fi
+            sha256sum "${archives[@]}" > SHA256SUMS.txt
+          )
+          assets=("${archives[@]}" SHA256SUMS.txt)
+
           python3 - <<'PY'
           import json
           import os
@@ -230,7 +242,10 @@ jobs:
               subprocess.run(["gh", "api", "-X", "DELETE", f"repos/{repo}/releases/{rel['id']}"], check=True)
           PY
 
-          args=("$TAG" release-assets/* --draft --title "$TAG")
+          args=("$TAG" --draft --title "$TAG")
+          for asset in "${assets[@]}"; do
+            args+=("release-assets/$asset")
+          done
           if [[ "$TAG_EXISTS" == "true" ]]; then
             args+=(--verify-tag)
           else
@@ -245,3 +260,8 @@ jobs:
             args+=(--generate-notes)
           fi
           gh release create "${args[@]}"
+
+          uploaded="$(gh release view "$TAG" --json assets,isDraft \
+            --jq 'select(.isDraft and all(.assets[]; .state == "uploaded")) | .assets | map(.name) | sort[]')"
+          diff -u --label expected --label uploaded \
+            <(printf '%s\n' "${assets[@]}" | LC_ALL=C sort) <(printf '%s\n' "$uploaded")
