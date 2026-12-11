@@ -239,6 +239,43 @@
       "retType": { "type": "int32" }
     },
     {
+      "name": "RegisterMenuType",
+      "funcName": "RegisterMenuType",
+      "group": "Menus",
+      "description": "Registers a menu backend for the fixture lifecycle.",
+      "paramTypes": [
+        { "name": "name", "type": "string" },
+        { "name": "display", "type": "function", "prototype": "MenuDisplayCallback" },
+        { "name": "close", "type": "function", "prototype": "MenuCloseCallback" },
+        { "name": "frame", "type": "function", "prototype": "MenuFrameCallback" }
+      ],
+      "retType": { "type": "bool" }
+    },
+    {
+      "name": "UnregisterMenuType",
+      "funcName": "UnregisterMenuType",
+      "group": "Menus",
+      "description": "Removes a registered fixture menu backend.",
+      "paramTypes": [{ "name": "name", "type": "string" }],
+      "retType": { "type": "bool" }
+    },
+    {
+      "name": "OnGameFrame_Register",
+      "funcName": "OnGameFrame_Register",
+      "group": "Listeners",
+      "description": "Registers a game-frame listener for the fixture lifecycle.",
+      "paramTypes": [{ "name": "callback", "type": "function", "prototype": "OnGameFrameCallback" }],
+      "retType": { "type": "void" }
+    },
+    {
+      "name": "OnGameFrame_Unregister",
+      "funcName": "OnGameFrame_Unregister",
+      "group": "Listeners",
+      "description": "Removes a registered game-frame listener.",
+      "paramTypes": [{ "name": "callback", "type": "function", "prototype": "OnGameFrameCallback" }],
+      "retType": { "type": "void" }
+    },
+    {
       "name": "OnClientDisconnect_Register",
       "funcName": "OnClientDisconnect_Register",
       "group": "Listeners",
@@ -706,6 +743,43 @@
         { "name": "dontBroadcast", "type": "bool" }
       ],
       "retType": { "type": "int32" }
+    },
+    {
+      "name": "MenuDisplayCallback",
+      "funcName": "MenuDisplayCallback",
+      "paramTypes": [
+        { "name": "id", "type": "uint32", "alias": { "name": "MenuId" } },
+        { "name": "playerSlot", "type": "int32" }
+      ],
+      "retType": { "type": "void" }
+    },
+    {
+      "name": "MenuCloseCallback",
+      "funcName": "MenuCloseCallback",
+      "paramTypes": [
+        { "name": "id", "type": "uint32", "alias": { "name": "MenuId" } },
+        { "name": "playerSlot", "type": "int32" }
+      ],
+      "retType": { "type": "void" }
+    },
+    {
+      "name": "MenuFrameCallback",
+      "funcName": "MenuFrameCallback",
+      "paramTypes": [
+        { "name": "id", "type": "uint32", "alias": { "name": "MenuId" } },
+        { "name": "playerSlot", "type": "int32" }
+      ],
+      "retType": { "type": "void" }
+    },
+    {
+      "name": "OnGameFrameCallback",
+      "funcName": "OnGameFrameCallback",
+      "paramTypes": [
+        { "name": "simulating", "type": "bool" },
+        { "name": "firstTick", "type": "bool" },
+        { "name": "lastTick", "type": "bool" }
+      ],
+      "retType": { "type": "void" }
     },
     {
       "name": "OnClientDisconnectCallback",

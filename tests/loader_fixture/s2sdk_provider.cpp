@@ -181,6 +181,8 @@ std::uint32_t g_outerDamageType = 0;
 std::int32_t g_outerDamageHitGroup = -1;
 std::uint32_t g_outerDamageAbility = 0xffffffffU;
 float g_outerDamageAmount = 0.0f;
+std::vector<plg::string> g_menuTypes;
+std::vector<s2sdk::OnGameFrameCallback> g_gameFrameCallbacks;
 std::vector<s2sdk::OnMapEndCallback> g_mapEndCallbacks;
 bool g_failMutatorWrites{};
 bool g_igniteFlamePresent{};
@@ -350,7 +352,7 @@ CSchemaClassInfo g_weaponDataClass{};
 CSchemaClassInfo g_collisionPropertyClass{};
 CSchemaClassInfo g_collisionAttributeClass{};
 CSchemaEnumeratorInfo g_damageTypeValues[11]{};
-CSchemaEnumeratorInfo g_damageFlagValues[1]{};
+CSchemaEnumeratorInfo g_damageFlagValues[2]{};
 CSchemaEnumeratorInfo g_weaponTypeValues[8]{};
 CSchemaEnumInfo g_damageTypesEnum{};
 CSchemaEnumInfo g_damageFlagsEnum{};
@@ -476,7 +478,9 @@ void InitializeSchemaMetadata() {
         {"DMG_DROWN", 0x4000}, {"DMG_FALL", 0x20}, {"DMG_SLASH", 0x4}, {"DMG_CLUB", 0x80}, {"DMG_SHOCK", 0x100},
         {"DMG_BULLET", 0x2}, {"DMG_BUCKSHOT", 0x1000000},
     });
-    configureEnum(g_damageFlagsEnum, "TakeDamageFlags_t", sizeof(std::uint64_t), g_damageFlagValues, {{"DFLAG_RADIUS_DMG", 0x400}});
+    configureEnum(g_damageFlagsEnum, "TakeDamageFlags_t", sizeof(std::uint64_t), g_damageFlagValues, {
+        {"DFLAG_FORCE_DEATH", 0x10}, {"DFLAG_RADIUS_DMG", 0x400},
+    });
     configureEnum(g_weaponTypesEnum, "CSWeaponType", sizeof(std::uint32_t), g_weaponTypeValues, {
         {"WEAPONTYPE_KNIFE", 0}, {"WEAPONTYPE_TASER", 8}, {"WEAPONTYPE_PISTOL", 1}, {"WEAPONTYPE_SUBMACHINEGUN", 2},
         {"WEAPONTYPE_RIFLE", 3}, {"WEAPONTYPE_SHOTGUN", 4}, {"WEAPONTYPE_SNIPER_RIFLE", 5}, {"WEAPONTYPE_MACHINEGUN", 6},
@@ -795,6 +799,9 @@ std::int64_t FixtureTakeDamage(void* victim, void* damageInfo, void* damageResul
 }
 
 plg::PluginResult ValidateProviderShutdown() {
+    if (!g_menuTypes.empty() || !g_gameFrameCallbacks.empty()) {
+        return plg::PluginResult{"Native unload left a HUD menu backend or game-frame listener registered"};
+    }
     const bool originalTouchRestored = g_pawn.originalTouchCalls >= 5 &&
                                        g_pawn.originalTouchChecksum == g_pawn.originalTouchCalls &&
                                        g_pawn.touchOther == reinterpret_cast<std::uintptr_t>(&g_pawn) &&
@@ -1166,6 +1173,29 @@ extern "C" PLUGIN_API std::int32_t GetEntSchemaEnt2(void* entity,
 extern "C" PLUGIN_API void OnClientDisconnect_Register(s2sdk::OnClientDisconnectCallback) {}
 
 extern "C" PLUGIN_API void OnClientDisconnect_Unregister(s2sdk::OnClientDisconnectCallback) {}
+
+extern "C" PLUGIN_API bool RegisterMenuType(const plg::string& name,
+                                            s2sdk::MenuDisplayCallback display,
+                                            s2sdk::MenuCloseCallback close,
+                                            s2sdk::MenuFrameCallback) {
+    if (name.empty() || !display || !close || std::ranges::contains(g_menuTypes, name)) return false;
+    g_menuTypes.push_back(name);
+    return true;
+}
+
+extern "C" PLUGIN_API bool UnregisterMenuType(const plg::string& name) {
+    return std::erase(g_menuTypes, name) != 0;
+}
+
+extern "C" PLUGIN_API void OnGameFrame_Register(s2sdk::OnGameFrameCallback callback) {
+    if (callback && !std::ranges::contains(g_gameFrameCallbacks, callback)) {
+        g_gameFrameCallbacks.push_back(callback);
+    }
+}
+
+extern "C" PLUGIN_API void OnGameFrame_Unregister(s2sdk::OnGameFrameCallback callback) {
+    std::erase(g_gameFrameCallbacks, callback);
+}
 
 extern "C" PLUGIN_API plg::vec3 GetEntityEyePosition(std::int32_t handle) {
     g_lastEyePositionHandle = handle;
