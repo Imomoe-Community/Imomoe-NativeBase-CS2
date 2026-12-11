@@ -29,12 +29,12 @@ python scripts/validate-native-gamedata.py
 
 ```powershell
 # Windows x64 (MSVC C++23 + MASM, plugify-gen 1.2.15)
-python scripts/build-sdk.py --generator PATH/plugify-gen.exe --work-dir .work/win --dist dist
+python scripts/build-sdk.py --generator PATH/plugify-gen.exe --dist dist
 ```
 
 ```bash
 # Linux x64 (Steam Runtime Sniper Docker, GCC 14.2)
-python3 scripts/build-sdk.py --generator PATH/plugify-gen --work-dir .work/linux \
+python3 scripts/build-sdk.py --generator PATH/plugify-gen \
   --container-image registry.gitlab.steamos.cloud/steamrt/sniper/sdk@sha256:bb30053d3cd19d35c76ae69b2790dbaa1430448006f8240cb6d7e723f2d1940e \
   --dist dist
 ```

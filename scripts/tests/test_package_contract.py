@@ -18,6 +18,19 @@ with patch.object(sys, "path", [str(SCRIPTS), *sys.path]):
 
 
 class PackageContractTests(unittest.TestCase):
+    def test_build_workspace_defaults_and_explicit_override(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp).resolve()
+            repo = base / "repo"
+            shared = base / "shared"
+            with patch.object(builder, "ROOT", repo):
+                with patch.dict("os.environ", {"IMOMOE_WORK_ROOT": str(shared)}):
+                    self.assertEqual(builder.checked_workspace(None, "windows-x64"), shared / "sessions/nativebase-windows")
+                    explicit = Path(".work/custom")
+                    self.assertEqual(builder.checked_workspace(explicit, "windows-x64"), repo / explicit)
+                with patch.dict("os.environ", {"IMOMOE_WORK_ROOT": ""}):
+                    self.assertEqual(builder.checked_workspace(None, "linux-x64"), repo / ".work/nativebase-linux")
+
     def test_paired_sdk_may_be_newer_than_runtime_floor(self):
         manifest = {"name": "imomoe_native_base", "version": "0.5.0", "entry": "bin/imomoe-native-base",
                     "dependencies": [{"name": "s2sdk", "constraints": ">=3.5.2"},

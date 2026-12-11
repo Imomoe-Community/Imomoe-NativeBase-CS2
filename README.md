@@ -73,17 +73,20 @@ Windows 使用 Python 3.11+、`plugify-gen 1.2.15` 和 Visual Studio x64 / C++23
 
 ```powershell
 # Windows (PowerShell)
-python scripts/build-sdk.py --generator PATH/plugify-gen.exe --work-dir .work/win --resume-source PATH/pinned-sdk --dist dist
+python scripts/build-sdk.py --generator PATH/plugify-gen.exe --resume-source PATH/pinned-sdk --dist dist
 ```
 
 ```bash
 # Linux (Steam Runtime Sniper Docker)
-python3 scripts/build-sdk.py --generator PATH/plugify-gen --work-dir .work/linux \
+python3 scripts/build-sdk.py --generator PATH/plugify-gen \
   --container-image registry.gitlab.steamos.cloud/steamrt/sniper/sdk@sha256:bb30053d3cd19d35c76ae69b2790dbaa1430448006f8240cb6d7e723f2d1940e \
   --resume-source .work/pinned-sdk --dist dist
 ```
 
-- **复用与校验 / Reuse & Validation**：传 `--resume-source` 可复用已检出的干净源码；工作目录可位于本仓库 `.work/` 或 `IMOMOE_WORK_ROOT` 下；修改 Hook 键后运行 `python scripts/validate-native-gamedata.py` 校验。[imomoe_native_base.pplugin](imomoe_native_base.pplugin) 是方法与回调 ABI 的唯一真源。<br><sub><sup>Pass `--resume-source` to reuse a clean checkout; work directories can be under the repo's `.work/` or `IMOMOE_WORK_ROOT`. Validate gamedata edits with `python scripts/validate-native-gamedata.py`, and treat [imomoe_native_base.pplugin](imomoe_native_base.pplugin) as the ABI source of truth.</sup></sub>
+若已设置 `IMOMOE_WORK_ROOT`，默认构建目录为 `IMOMOE_WORK_ROOT/sessions/nativebase-{windows,linux}`；未设置则用本仓库下的 `.work/nativebase-{windows,linux}`。可用 `--work-dir` 在共享根目录或本仓库 `.work/` 下指定其他尚未使用的目录。<br>
+<sub><sup>The build workspace defaults to `IMOMOE_WORK_ROOT/sessions/nativebase-{windows,linux}` when `IMOMOE_WORK_ROOT` is set, or `.work/nativebase-{windows,linux}` in a standalone checkout. Pass `--work-dir` to choose a different unused directory under either root.</sup></sub>
+
+- **复用与校验 / Reuse & Validation**：传 `--resume-source` 可复用已检出的干净源码；修改 Hook 键后运行 `python scripts/validate-native-gamedata.py` 校验。[imomoe_native_base.pplugin](imomoe_native_base.pplugin) 是方法与回调 ABI 的唯一真源。<br><sub><sup>Pass `--resume-source` to reuse a clean checkout at both pins. Validate gamedata edits with `python scripts/validate-native-gamedata.py`, and treat [imomoe_native_base.pplugin](imomoe_native_base.pplugin) as the ABI source of truth.</sup></sub>
 
 #### CI 产物 / CI Outputs
 

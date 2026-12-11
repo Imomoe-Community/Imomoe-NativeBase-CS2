@@ -69,17 +69,19 @@ Use Python 3.11+, `plugify-gen 1.2.15`, and Visual Studio x64/C++23 (with MASM) 
 
 ```powershell
 # Windows (PowerShell)
-python scripts/build-sdk.py --generator PATH/plugify-gen.exe --work-dir .work/win --resume-source PATH/pinned-sdk --dist dist
+python scripts/build-sdk.py --generator PATH/plugify-gen.exe --resume-source PATH/pinned-sdk --dist dist
 ```
 
 ```bash
 # Linux (Steam Runtime Sniper Docker)
-python3 scripts/build-sdk.py --generator PATH/plugify-gen --work-dir .work/linux \
+python3 scripts/build-sdk.py --generator PATH/plugify-gen \
   --container-image registry.gitlab.steamos.cloud/steamrt/sniper/sdk@sha256:bb30053d3cd19d35c76ae69b2790dbaa1430448006f8240cb6d7e723f2d1940e \
   --resume-source .work/pinned-sdk --dist dist
 ```
 
-Pass `--resume-source` to reuse a clean checkout at both pins. Work directories can be under this checkout's `.work/` or `IMOMOE_WORK_ROOT`. Check changes to hook keys with `python scripts/validate-native-gamedata.py`. [`imomoe_native_base.pplugin`](imomoe_native_base.pplugin) is the method and callback ABI source.
+The build workspace defaults to `IMOMOE_WORK_ROOT/sessions/nativebase-{windows,linux}` when `IMOMOE_WORK_ROOT` is set, or `.work/nativebase-{windows,linux}` in a standalone checkout. Pass `--work-dir` to choose a different unused directory under either root.
+
+Pass `--resume-source` to reuse a clean checkout at both pins. Check changes to hook keys with `python scripts/validate-native-gamedata.py`. [`imomoe_native_base.pplugin`](imomoe_native_base.pplugin) is the method and callback ABI source.
 
 #### CI Outputs
 

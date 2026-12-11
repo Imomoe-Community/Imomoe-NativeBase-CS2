@@ -186,11 +186,16 @@ def build_mounts(workspace, source):
     return mounts
 
 
-def checked_workspace(value):
+def checked_workspace(value, target):
+    local_root = (ROOT / ".work").resolve()
     shared_root = os.environ.get("IMOMOE_WORK_ROOT")
-    work_root = Path(shared_root).resolve() if shared_root else (ROOT / ".work").resolve()
-    workspace = (ROOT / value).resolve() if not value.is_absolute() else value.resolve()
-    allowed_roots = ((ROOT / ".work").resolve(), work_root)
+    work_root = Path(shared_root).resolve() if shared_root else local_root
+    if value is None:
+        platform = "windows" if target == "windows-x64" else "linux"
+        parent = work_root / "sessions" if shared_root else local_root
+        value = parent / f"nativebase-{platform}"
+    workspace = (ROOT / value).resolve()
+    allowed_roots = (local_root, work_root)
     if not any(workspace != parent and workspace.is_relative_to(parent) for parent in allowed_roots):
         raise ValueError(f"Build workspace must be a new directory under {allowed_roots[0]} or {work_root}")
     if workspace.exists():
@@ -493,7 +498,11 @@ def native_source_identity():
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--generator", required=True, type=Path, help="plugify-gen v1.2.15 executable")
-    parser.add_argument("--work-dir", type=Path, help="new workspace under .work or IMOMOE_WORK_ROOT; defaults to .work/nativebase-windows or .work/nativebase-linux")
+    parser.add_argument(
+        "--work-dir", type=Path,
+        help="new workspace; defaults to IMOMOE_WORK_ROOT/sessions/nativebase-{windows,linux} "
+             "or .work/nativebase-{windows,linux}",
+    )
     parser.add_argument("--dist", type=Path, help="output folder for the two platform install ZIPs")
     parser.add_argument("--container-image", help="exact pinned Valve Steam Runtime Sniper SDK base image for Linux builds")
     parser.add_argument("--resume-source", type=Path, help="reuse a clean pinned SDK checkout")
@@ -512,8 +521,7 @@ def main():
     generator_version = capture_version([generator, "-version"])
     if not re.fullmatch(r"plugify-generator vv?1\.2\.15", generator_version):
         parser.error(f"Expected plugify-gen v1.2.15, got {generator_version}")
-    workspace_name = "windows" if target == "windows-x64" else "linux"
-    workspace = checked_workspace(args.work_dir or Path(f".work/nativebase-{workspace_name}"))
+    workspace = checked_workspace(args.work_dir, target)
     source = workspace / "source"
     build = workspace / "build"
     output = workspace / "output"
