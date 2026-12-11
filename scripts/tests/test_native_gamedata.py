@@ -131,16 +131,28 @@ constexpr auto kBoth = input.signature;
         problems = self.run_check(changed)
         self.assertIn("VTables:Class missing table", problems)
         self.assertIn("Offsets:Slot has unknown field windows", problems)
-        self.assertEqual(VALIDATOR.parse_jsonc('{"url":"https://example/a//b", /* hi */ "a": [1,],}'),
-                         {"url": "https://example/a//b", "a": [1]})
-        with self.assertRaisesRegex(VALIDATOR.ValidationError, "duplicate JSON key"):
-            VALIDATOR.parse_jsonc('{"a": 1, "a": 2}')
         source = self.source + '\n// ProbeOffset("bogus")\n' + \
             'const char* note = "ProbeOffset(\\\"bogus\\\")";\n'
         self.assertEqual(self.run_check(source=source), [])
 
+    def test_jsonc_allows_comments_and_trailing_commas_without_repairing_invalid_values(self):
+        self.assertEqual(
+            VALIDATOR.parse_jsonc('{"url":"https://example/a//b", /* hi */ "a": [1,],}'),
+            {"url": "https://example/a//b", "a": [1]},
+        )
+        for text, diagnostic in (
+            ('{"entries":[,]}', "line 1 column 13"),
+            ("[NaN]", "invalid JSON number NaN"),
+            ('{"a": 1, "a": 2}', "duplicate JSON key"),
+        ):
+            with self.subTest(text=text), self.assertRaisesRegex(
+                VALIDATOR.ValidationError, rf"gamedata\.jsonc: invalid JSONC: .*{diagnostic}"
+            ):
+                VALIDATOR.parse_jsonc(text, self.data_path)
+
     def test_cli_reports_failure_and_success(self):
-        self.assertEqual(self.run_check(), [])
+        self.data_path.write_text(json.dumps(self.data), encoding="utf-8-sig")
+        (self.source_dir / "sample.cpp").write_text(self.source, encoding="utf-8")
         command = [sys.executable, "-B", str(SCRIPT), "--gamedata", str(self.data_path),
                    "--source-dir", str(self.source_dir)]
         result = subprocess.run(command, capture_output=True, text=True, check=False)

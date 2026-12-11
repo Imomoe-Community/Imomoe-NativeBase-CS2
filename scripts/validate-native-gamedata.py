@@ -16,6 +16,9 @@ PLATFORMS = ("win64", "linuxsteamrt64")
 CATEGORIES = {"Signature": "Signatures", "Offset": "Offsets", "VTable": "VTables"}
 QUOTED = r'''"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*' '''.strip()
 TOKEN = re.compile(QUOTED + r"|//[^\n]*|/\*[\s\S]*?\*/")
+JSONC_STRING = r'"(?:[^"\\]|\\.)*"'
+JSONC_TOKENS = re.compile(JSONC_STRING + r"|//[^\r\n]*|/\*[\s\S]*?\*/")
+JSONC_COMMAS = re.compile(JSONC_STRING + r"|,(?=\s*[}\]])")
 LOOKUP = re.compile(r"\b(Signature|Offset|VTable)Key\s*(?:([({])|[A-Za-z_]\w*\s*([({]))")
 SDK_LOOKUP = re.compile(r"\b(?:(?:s2sdk::)?GetGameConfig|__s2sdk_GetGameConfig)[A-Z]\w*\s*\(")
 LITERAL = re.compile(r'"([^"\\]*)"')
@@ -39,13 +42,20 @@ def mask_strings(source):
     return TOKEN.sub(lambda match: re.sub(r"[^\n]", " ", match.group()), source)
 
 
-def parse_jsonc(source):
-    source = without_comments(source)
-    source = re.sub(
-        r'"(?:\\.|[^"\\])*"|,(?=\s*[}\]])',
-        lambda match: "" if match.group() == "," else match.group(),
-        source,
+def parse_jsonc(text, source="<input>"):
+    uncommented = JSONC_TOKENS.sub(
+        lambda match: match[0] if match[0].startswith('"') else re.sub(r"[^\r\n]", " ", match[0]),
+        text,
     )
+
+    def trailing_comma(match):
+        if match[0] == ",":
+            before = match.start() - 1
+            while before >= 0 and uncommented[before].isspace():
+                before -= 1
+            if before >= 0 and uncommented[before] not in "[{,:":
+                return " "
+        return match[0]
 
     def unique_pairs(pairs):
         result = {}
@@ -55,10 +65,14 @@ def parse_jsonc(source):
             result[key] = value
         return result
 
+    def invalid_number(token):
+        raise ValidationError(f"invalid JSON number {token}")
+
     try:
-        return json.loads(source, object_pairs_hook=unique_pairs)
-    except json.JSONDecodeError as exc:
-        raise ValidationError(f"invalid JSONC: {exc}") from exc
+        return json.loads(JSONC_COMMAS.sub(trailing_comma, uncommented),
+                          object_pairs_hook=unique_pairs, parse_constant=invalid_number)
+    except ValueError as exc:
+        raise ValidationError(f"{source}: invalid JSONC: {exc}") from exc
 
 
 def platform_source(source, platform):
@@ -138,7 +152,11 @@ def extract_keys(path, platform):
 
 
 def validate(data_path, source_dir):
-    data = parse_jsonc(data_path.read_text(encoding="utf-8"))
+    try:
+        text = data_path.read_text(encoding="utf-8-sig")
+    except UnicodeError as exc:
+        raise ValidationError(f"{data_path}: {exc}") from exc
+    data = parse_jsonc(text, data_path)
     try:
         game = data["csgo"]
         definitions = {name: game[name] for name in CATEGORIES.values()}
