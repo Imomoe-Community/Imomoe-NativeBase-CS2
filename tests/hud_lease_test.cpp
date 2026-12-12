@@ -4,6 +4,8 @@
 #include "hud_leases.hpp"
 #include "hud_hooks.hpp"
 
+#include <stdexcept>
+
 using namespace funrounds::native::detail;
 
 namespace {
@@ -100,6 +102,59 @@ bool CreateWithReentrantChange() {
         }, read, discard)) return false;
     return removed == 0b1110U &&
            owners.CreateBoundEntity(other, connection, [] { return std::optional{4}; }, read, discard) == 4;
+}
+
+bool ThrowingCloseDoesNotPreventLaterRetirement() {
+    HudLeases leases;
+    HudOwners<void (*)(), void (*)()> owners;
+    constexpr auto failing = HudOwnerId{1};
+    constexpr auto other = HudOwnerId{2};
+    constexpr HudConnection connection{0, 1, 1, 17};
+    owners.Register(failing, nullptr, +[] { throw std::runtime_error("consumer failed"); });
+    owners.Register(other, nullptr, +[] {});
+    if (!leases.Add({HudId{1}, failing, connection, 2, 2, 11, 120}) ||
+        !leases.Add({HudId{2}, failing, connection, 2, 2, 12, 121}) ||
+        !leases.Add({HudId{3}, other, connection, 2, 2, 13, 122, true})) return false;
+
+    int failures = 0;
+    const auto close = [&](HudId id) {
+        const auto hud = leases.Take(id);
+        if (!hud) return;
+        try {
+            owners.NotifyClosed(hud->owner, [](auto closed) { closed(); });
+        } catch (const std::runtime_error&) {
+            ++failures;
+        }
+    };
+    close(HudId{1});
+    if (failures != 1) return false;
+    owners.Unregister(failing, leases, close);
+    return failures == 2 && !owners.CanOpen(failing) && !leases.Find(HudId{2}) &&
+           owners.CanOpen(other) && leases.ClickFor(connection, 122) == HudId{3};
+}
+
+bool FailedCallbackRemovalRemainsRetryable() {
+    HudVirtualAttachment attachment;
+    attachment.Track(true);
+    bool removeSucceeds = false;
+    bool installed = true;
+    bool hasOwnedCallback = true;
+    bool unhookedBeforeRemoval = false;
+    const auto find = [&] { return installed ? 1 : 0; };
+    const auto remove = [&](int) {
+        if (removeSucceeds) hasOwnedCallback = false;
+        return removeSucceeds;
+    };
+    const auto hasCallbacks = [&](int) { return hasOwnedCallback; };
+    const auto unhook = [&] {
+        unhookedBeforeRemoval |= hasOwnedCallback;
+        installed = false;
+        return true;
+    };
+    if (attachment.Detach(find, remove, hasCallbacks, unhook) || !installed || !hasOwnedCallback) return false;
+    removeSucceeds = true;
+    return attachment.Detach(find, remove, hasCallbacks, unhook) &&
+           !installed && !hasOwnedCallback && !unhookedBeforeRemoval;
 }
 
 bool DetachFailureAndRollback() {
@@ -200,4 +255,6 @@ int main() {
     if (!DetachFailureAndRollback()) return 10;
     if (!DetachTransmitAfterEntityFailure()) return 11;
     if (!HudLifetimes()) return 12;
+    if (!ThrowingCloseDoesNotPreventLaterRetirement()) return 13;
+    if (!FailedCallbackRemovalRemainsRetryable()) return 14;
 }
