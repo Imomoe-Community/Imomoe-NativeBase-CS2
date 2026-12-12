@@ -12,6 +12,13 @@ ROOT = Path(__file__).resolve().parents[1]
 ENVS = "game/csgo/addons/plugify/envs"
 
 
+def validate_binary(path, platform):
+    magic = b"MZ" if platform == "windows-x64" else b"\x7fELF"
+    with path.open("rb") as stream:
+        if stream.read(len(magic)) != magic:
+            raise ValueError(f"Wrong binary platform: {path}; expected {platform}")
+
+
 def validate_native_manifest(manifest, package_version, sdk_version):
     if (manifest.get("name"), manifest.get("version"), manifest.get("entry")) != (
         "imomoe_native_base", package_version, "bin/imomoe-native-base",
@@ -38,7 +45,6 @@ def package(output, dist, sdk_license):
     win = platform == "windows-x64"
     if not win and platform != "linux-x64":
         raise ValueError(f"Unsupported platform: {platform}")
-    magic = b"MZ" if win else b"\x7fELF"
     prefix, suffix = ("", ".dll") if win else ("lib", ".so")
     native_root = output / "imomoe_native_base"
     native_manifest = native_root / "imomoe_native_base.pplugin"
@@ -81,9 +87,7 @@ def package(output, dist, sdk_license):
             if not path.is_file():
                 raise FileNotFoundError(path)
             if name.startswith("bin/"):
-                with path.open("rb") as stream:
-                    if stream.read(len(magic)) != magic:
-                        raise ValueError(f"Wrong binary platform: {path}")
+                validate_binary(path, platform)
     dist.mkdir(parents=True, exist_ok=True)
     for archive, owner, files in packages:
         members = {f"{ENVS}/{owner}/{name}": path for name, path in files.items()}

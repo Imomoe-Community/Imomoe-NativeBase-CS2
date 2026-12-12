@@ -20,6 +20,10 @@ Thank you for contributing to **Imomoe NativeBase**! Please review these guideli
 
 ## 2. 质量门禁与构建验证 / Quality Gates & Builds
 
+使用 [scripts/build-sdk.py](scripts/build-sdk.py) 构建固定版本的 SDK。构建逻辑和平台路径处理在 [scripts/sdk_build.py](scripts/sdk_build.py)。
+
+Build the pinned SDK with [scripts/build-sdk.py](scripts/build-sdk.py). The [build module](scripts/sdk_build.py) handles platform paths.
+
 提交前请运行 Gamedata 校验并完成目标平台构建与 CTest（详见 [README](README.md)）：
 Validate gamedata and run platform build + CTest suites before opening a PR:
 

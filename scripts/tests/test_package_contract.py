@@ -15,6 +15,7 @@ spec = importlib.util.spec_from_file_location("nativebase_builder", SCRIPTS / "b
 builder = importlib.util.module_from_spec(spec)
 with patch.object(sys, "path", [str(SCRIPTS), *sys.path]):
     spec.loader.exec_module(builder)
+sdk = builder.sdk
 
 
 class PackageContractTests(unittest.TestCase):
@@ -24,32 +25,75 @@ class PackageContractTests(unittest.TestCase):
             repo = base / "repo"
             shared = base / "shared"
             with patch.object(builder, "ROOT", repo):
-                with patch.dict("os.environ", {"IMOMOE_WORK_ROOT": str(shared)}):
+                with patch("os.environ", {"IMOMOE_WORK_ROOT": str(shared)}):
                     self.assertEqual(builder.checked_workspace(None, "windows-x64"), shared / "sessions/nativebase-windows")
                     explicit = Path(".work/custom")
                     self.assertEqual(builder.checked_workspace(explicit, "windows-x64"), repo / explicit)
-                with patch.dict("os.environ", {"IMOMOE_WORK_ROOT": ""}):
+                with patch("os.environ", {"IMOMOE_WORK_ROOT": ""}):
                     self.assertEqual(builder.checked_workspace(None, "linux-x64"), repo / ".work/nativebase-linux")
+
+    def test_missing_resume_source_does_not_consume_the_build_workspace(self):
+        with tempfile.TemporaryDirectory() as tmp, patch("os.environ", {"IMOMOE_WORK_ROOT": tmp}):
+            workspace = Path(tmp) / "build"
+            args = ["build-sdk.py", "--generator", sys.executable, "--work-dir", str(workspace),
+                    "--resume-source", str(Path(tmp) / "pinned-sdk")]
+            if sdk.host_name() == "linux-x64":
+                args += ["--container-image", sdk.STEAMRT_BASE_IMAGE]
+            with (
+                patch.object(sys, "argv", args),
+                patch.object(sdk, "capture_version", return_value="plugify-generator vv1.2.15"),
+                self.assertRaisesRegex(FileNotFoundError, "Resume source"),
+            ):
+                builder.main()
+            self.assertFalse(workspace.exists())
+
+    def test_cache_uses_the_same_sourcesdk_mount_as_cmake(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            workspace = root / "build with spaces"
+            workspace.mkdir()
+            cache = workspace / "CMakeCache.txt"
+            for source, guest in ((builder.ROOT / ".work/sdk", "/workspace/.work/sdk"),
+                                  (workspace / "source", "/build-workspace/source"),
+                                  (root / "cache/sdk", "/sdk-source")):
+                with self.subTest(source=source):
+                    mounts = builder.build_mounts(workspace, source)
+                    image = (sdk.STEAMRT_BUILD_IMAGE, mounts)
+                    self.assertEqual(sdk.container_argument(f"-DSDK={source}", mounts), f"-DSDK={guest}")
+                    cache.write_text(f"sourcesdk_SOURCE_DIR:STATIC={guest}/external/sourcesdk\n"
+                                     "CMAKE_CXX_COMPILER_ID:STRING=GNU\n"
+                                     f"CMAKE_CXX_COMPILER_VERSION:STRING={sdk.GCC_VERSION}\n", encoding="utf-8")
+                    sdk.read_cmake_cache(workspace, source, image)
+                    with self.assertRaisesRegex(RuntimeError, "SourceSDK"):
+                        sdk.read_cmake_cache(workspace, source / "other", image)
+
+    def test_binary_header_must_match_the_selected_platform(self):
+        host = sdk.host_name()
+        other = "linux-x64" if host == "windows-x64" else "windows-x64"
+        binary = Path(sys.executable)
+        builder.validate_binary(binary, host)
+        with self.assertRaisesRegex(ValueError, other):
+            builder.validate_binary(binary, other)
 
     def test_paired_sdk_may_be_newer_than_runtime_floor(self):
         manifest = {"name": "imomoe_native_base", "version": "0.5.0", "entry": "bin/imomoe-native-base",
                     "dependencies": [{"name": "s2sdk", "constraints": ">=3.5.2"},
                                      {"name": "polyhook", "constraints": ">=2.5.7"}]}
-        for sdk in ("3.5.2", "3.10.0"):
-            builder.validate_native_manifest(manifest, "0.5.0", sdk)
+        for version in ("3.5.2", "3.10.0"):
+            builder.validate_native_manifest(manifest, "0.5.0", version)
         with self.assertRaisesRegex(ValueError, "below"):
             builder.validate_native_manifest(manifest, "0.5.0", "3.5.1")
 
     def test_switching_to_upstream_preserves_both_source_pins(self):
-        lock = {**builder.read_spec(), "repository": "https://github.com/untrustedmodders/plugify-plugin-s2sdk.git"}
-        self.assertEqual(builder.validate_manifest(lock), lock)
+        lock = {**sdk.read_spec(), "repository": "https://github.com/untrustedmodders/plugify-plugin-s2sdk.git"}
+        self.assertEqual(sdk.validate_manifest(lock), lock)
         with self.assertRaisesRegex(ValueError, "repository"):
-            builder.validate_manifest({**lock, "repository": "https://example.org/other.git"})
+            sdk.validate_manifest({**lock, "repository": "https://example.org/other.git"})
         with self.assertRaisesRegex(ValueError, "commits"):
-            builder.validate_manifest({**lock, "sourcesdk_commit": "main"})
+            sdk.validate_manifest({**lock, "sourcesdk_commit": "main"})
 
     def test_packager_rejects_a_staged_build_from_a_different_repository(self):
-        lock = builder.read_spec()
+        lock = sdk.read_spec()
         record = {"repository": "https://example.org/other.git", "sdk_version": lock["version"],
                   "commit": lock["commit"], "sourcesdk_commit": lock["sourcesdk_commit"]}
         with tempfile.TemporaryDirectory() as tmp:
@@ -59,18 +103,20 @@ class PackageContractTests(unittest.TestCase):
                 builder.package(base, base / "out", base / "LICENSE")
 
     def test_build_runs_only_the_selected_sources_test_targets(self):
-        for repository, tests in ((builder.SDK_FORK, builder.FORK_TESTS), (builder.SDK_UPSTREAM, ())):
+        for repository, tests in ((sdk.SDK_FORK, ("convar_lifecycle_tests", "convar_manager_tests")),
+                                  (sdk.SDK_UPSTREAM, ())):
             with (
                 self.subTest(repository=repository),
-                patch.object(builder, "cmake_platform_arguments", return_value=([], [])),
-                patch.object(builder, "checked_build") as cmake,
-                patch.object(builder, "build_targets") as build,
-                patch.object(builder, "run_ctest") as ctest,
+                patch.object(sdk, "cmake_platform_arguments", return_value=([], [])),
+                patch.object(sdk, "checked_build") as cmake,
+                patch.object(sdk, "build_targets") as build,
+                patch.object(sdk, "run_ctest") as ctest,
             ):
-                self.assertEqual(builder.configure("source", "out", repository), tests)
+                self.assertEqual(sdk.configure("source", "out", repository), tests)
                 build.assert_called_once_with("out", ("plugify-plugin-s2sdk", *tests), None)
                 self.assertEqual("-DSOURCESDK_ENABLE_TESTS=ON" in cmake.call_args.args[0], bool(tests))
                 if tests:
-                    self.assertEqual(ctest.call_args.args[2], tests)
+                    selection = ("-R", "^(" + "|".join(tests) + ")$")
+                    ctest.assert_called_once_with("out", selection, tests, "SDK", None)
                 else:
                     ctest.assert_not_called()
