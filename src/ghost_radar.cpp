@@ -13,8 +13,6 @@
 #include <cstdint>
 #include <memory>
 #include <mutex>
-#include <string>
-#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -43,7 +41,6 @@ constexpr auto kClientVTable = VTableKey{"CServerSideClient"};
 constexpr NetworkMessageId kSpottedEntityUpdateMessageId = 325;
 // EBaseGameEvents::GE_SosStartSoundEvent in the paired SourceSDK gameevents.proto.
 constexpr NetworkMessageId kSosStartSoundEventMessageId = 208;
-constexpr std::string_view kBreathSoundEventName = "Hostage.Breath";
 
 struct SosStartSoundEventFields {
     const google::protobuf::Descriptor* descriptor{};
@@ -610,52 +607,6 @@ bool GhostPassiveSoundMessagesReady() noexcept {
     return g_passiveSoundMessagesReady.load(std::memory_order_acquire);
 }
 
-bool ResolvePassiveSoundEventHashes(ISoundOpSystem& soundSystem, std::vector<std::uint32_t>& hashes) {
-    std::uint32_t breathHash{};
-    hashes.clear();
-    hashes.reserve(ghost_passive_sound::kPassiveSoundEventCount);
-
-    for (const auto& event : ghost_passive_sound::kSoundEventNames) {
-        const std::string name(event.name);
-        if (!soundSystem.HasSoundEvent(name.c_str())) {
-            return false;
-        }
-        const std::uint32_t hash = soundSystem.GetSoundEventHash(name.c_str());
-        if (!soundSystem.IsValidSoundEventHash(hash)) {
-            return false;
-        }
-        const char* const roundTripName = soundSystem.GetSoundEventName(hash);
-        if (roundTripName == nullptr || std::string_view(roundTripName) != event.name) {
-            return false;
-        }
-        if (event.name == kBreathSoundEventName) {
-            if (event.suppressForHiddenGhost) {
-                return false;
-            }
-            breathHash = hash;
-            continue;
-        }
-        if (!event.suppressForHiddenGhost) {
-            return false;
-        }
-        hashes.push_back(hash);
-    }
-
-    if (!soundSystem.HasSoundEvent(kBreathSoundEventName.data())) {
-        return false;
-    }
-    const std::uint32_t resolvedBreathHash = soundSystem.GetSoundEventHash(kBreathSoundEventName.data());
-    const char* const resolvedBreathName = soundSystem.GetSoundEventName(resolvedBreathHash);
-    if (breathHash != resolvedBreathHash || !soundSystem.IsValidSoundEventHash(resolvedBreathHash) ||
-        resolvedBreathName == nullptr || std::string_view(resolvedBreathName) != kBreathSoundEventName) {
-        return false;
-    }
-
-    std::sort(hashes.begin(), hashes.end());
-    return hashes.size() == ghost_passive_sound::kPassiveSoundEventCount &&
-           std::adjacent_find(hashes.begin(), hashes.end()) == hashes.end();
-}
-
 bool InitializeGhostPassiveSoundMessages() noexcept {
     if (g_passiveSoundMessagesReady.load(std::memory_order_acquire)) {
         return true;
@@ -671,7 +622,7 @@ bool InitializeGhostPassiveSoundMessages() noexcept {
             return false;
         }
         std::vector<std::uint32_t> passiveSoundEventHashes;
-        if (!ResolvePassiveSoundEventHashes(*soundSystem, passiveSoundEventHashes)) {
+        if (!ghost_passive_sound::ResolvePassiveSoundEventHashes(*soundSystem, passiveSoundEventHashes)) {
             return false;
         }
 

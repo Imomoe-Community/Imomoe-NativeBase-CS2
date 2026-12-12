@@ -112,7 +112,6 @@ void recipient_identity_and_64_bit_masks_are_exact() {
 }
 
 void passive_sound_filter_requires_known_event_enemy_mask_and_exact_hidden_handle() {
-    using funrounds::native::ghost_passive_sound::FindSoundEventName;
     using funrounds::native::ghost_passive_sound::IsKnownPassiveSoundEvent;
     using funrounds::native::ghost_passive_sound::IsPassiveSoundEventName;
     using funrounds::native::ghost_passive_sound::ShouldFilterStartSoundEvent;
@@ -125,15 +124,12 @@ void passive_sound_filter_requires_known_event_enemy_mask_and_exact_hidden_handl
     constexpr std::uint32_t breathHash = UINT32_C(0x8660857e);
     constexpr std::uint32_t unclassifiedHash = UINT32_C(0x24681357);
     constexpr std::array passiveHashes{footstepHashRight, footstepHashLeft, footstepHashCompanion, ghostIdleHash};
-    static_assert(funrounds::native::ghost_passive_sound::kSoundEventNames.size() == 158);
-    static_assert(funrounds::native::ghost_passive_sound::kPassiveSoundEventCount == 157);
     static_assert(IsPassiveSoundEventName("Land_Flesh.StepLeft"));
     static_assert(IsPassiveSoundEventName("Gear.JumpLand.T"));
     static_assert(IsPassiveSoundEventName("WetTile.Splash"));
     static_assert(IsPassiveSoundEventName("Player.GhostIdle"));
     static_assert(!IsPassiveSoundEventName("Hostage.Breath"));
     static_assert(!IsPassiveSoundEventName("weapon_fire"));
-    static_assert(FindSoundEventName("Hostage.Breath") != nullptr);
     constexpr std::uint32_t hiddenHandle = UINT32_C(0x80001022);
     constexpr std::uint32_t visibleHandle = UINT32_C(0x80002022);
     const std::vector<Target> ghosts{
@@ -160,6 +156,53 @@ void passive_sound_filter_requires_known_event_enemy_mask_and_exact_hidden_handl
     // match the exact hidden-handle snapshot owned by the visibility policy.
     const std::vector<std::uint32_t> staleHandle{UINT32_C(0x80001023)};
     require(!ShouldFilterStartSoundEvent(42, footstepHashLeft, 2, passiveHashes, ghosts, staleHandle));
+}
+
+void passive_sound_catalog_requires_valid_hashes_and_keeps_breath_audible() {
+    using namespace funrounds::native::ghost_passive_sound;
+
+    struct SoundRegistry {
+        const char* missing{};
+        std::uint32_t invalid{};
+        bool aliasBreathToFootstep{};
+
+        bool HasSoundEvent(std::string_view name) const {
+            return (missing == nullptr || name != missing) && FindSoundEventName(name) != nullptr;
+        }
+        std::uint32_t GetSoundEventHash(std::string_view name) const {
+            if (aliasBreathToFootstep && name == kBreathSoundEventName) {
+                name = "Base.Footstep";
+            }
+            const auto* event = FindSoundEventName(name);
+            // A registry's hashes need not arrive in catalog order.
+            return event ? static_cast<std::uint32_t>(kSoundEventNames.data() + kSoundEventNames.size() - event) : 0;
+        }
+        bool IsValidSoundEventHash(std::uint32_t hash) const {
+            return hash != 0 && hash != invalid;
+        }
+        const char* GetSoundEventName(std::uint32_t hash) const {
+            return kSoundEventNames[kSoundEventNames.size() - hash].name;
+        }
+    };
+
+    SoundRegistry registry;
+    const auto breath = registry.GetSoundEventHash(kBreathSoundEventName);
+    const auto footstep = registry.GetSoundEventHash("Base.Footstep");
+    std::vector<std::uint32_t> hashes;
+    require(ResolvePassiveSoundEventHashes(registry, hashes));
+    require(std::is_sorted(hashes.begin(), hashes.end()));
+    require(IsKnownPassiveSoundEvent(footstep, hashes));
+    require(!IsKnownPassiveSoundEvent(breath, hashes));
+    registry.missing = kBreathSoundEventName;
+    require(!ResolvePassiveSoundEventHashes(registry, hashes));
+    registry.missing = "Base.Footstep";
+    require(!ResolvePassiveSoundEventHashes(registry, hashes));
+    registry.missing = nullptr;
+    registry.invalid = breath;
+    require(!ResolvePassiveSoundEventHashes(registry, hashes));
+    registry.invalid = 0;
+    registry.aliasBreathToFootstep = true;
+    require(!ResolvePassiveSoundEventHashes(registry, hashes));
 }
 
 void bot_noise_filter_only_suppresses_exact_hidden_enemy_footsteps() {
@@ -490,6 +533,7 @@ int main() {
     target_set_preserves_full_identity_and_merges_only_duplicate_handles();
     recipient_identity_and_64_bit_masks_are_exact();
     passive_sound_filter_requires_known_event_enemy_mask_and_exact_hidden_handle();
+    passive_sound_catalog_requires_valid_hashes_and_keeps_breath_audible();
     bot_noise_filter_only_suppresses_exact_hidden_enemy_footsteps();
     filtering_removes_only_selected_target_entries_and_keeps_order_and_payload();
     global_spotted_is_converted_to_allowed_recipients_and_enemy_bits_are_removed();

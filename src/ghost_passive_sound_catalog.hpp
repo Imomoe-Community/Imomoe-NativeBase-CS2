@@ -5,23 +5,25 @@
 
 #include <algorithm>
 #include <array>
-#include <cstddef>
 #include <cstdint>
 #include <span>
 #include <string_view>
+#include <vector>
 
 namespace funrounds::native::ghost_passive_sound {
 
 struct SoundEventName {
-    std::string_view name;
+    const char* name;
     bool suppressForHiddenGhost{};
 };
+
+inline constexpr char kBreathSoundEventName[] = "Hostage.Breath";
 
 // Current Source 2 passive movement event family from the paired 1.41.9.3
 // sound-event assets. Hashes are resolved from SoundOpSystem001 at runtime;
 // names are retained here so a missing or changed event disables this feature
 // instead of silently leaving a partially filtered family.
-inline constexpr std::array<SoundEventName, 158> kSoundEventNames{{
+inline constexpr std::array kSoundEventNames{
     SoundEventName{"Base.Footstep", true},
     SoundEventName{"Base.Land", true},
     SoundEventName{"CT_Concrete.StepLeft", true},
@@ -179,10 +181,39 @@ inline constexpr std::array<SoundEventName, 158> kSoundEventNames{{
     SoundEventName{"WetPuddle.Splash", true},
     SoundEventName{"Player.GhostIdle", true},
     SoundEventName{"Default.WalkJump", true},
-    SoundEventName{"Hostage.Breath", false},
-}};
+    SoundEventName{kBreathSoundEventName, false},
+};
 
-inline constexpr std::size_t kPassiveSoundEventCount = 157;
+template <class SoundSystem>
+bool ResolvePassiveSoundEventHashes(SoundSystem& soundSystem, std::vector<std::uint32_t>& hashes) {
+    hashes.clear();
+    hashes.reserve(kSoundEventNames.size());
+    bool foundBreath = false;
+    for (const auto& event : kSoundEventNames) {
+        const std::string_view name(event.name);
+        const bool isBreath = name == kBreathSoundEventName;
+        if (event.suppressForHiddenGhost == isBreath || (isBreath && foundBreath) ||
+            !soundSystem.HasSoundEvent(event.name)) {
+            return false;
+        }
+        const std::uint32_t hash = soundSystem.GetSoundEventHash(event.name);
+        if (!soundSystem.IsValidSoundEventHash(hash)) {
+            return false;
+        }
+        const char* const roundTripName = soundSystem.GetSoundEventName(hash);
+        if (roundTripName == nullptr || roundTripName != name) {
+            return false;
+        }
+        if (isBreath) {
+            foundBreath = true;
+        } else {
+            hashes.push_back(hash);
+        }
+    }
+
+    std::sort(hashes.begin(), hashes.end());
+    return foundBreath && std::adjacent_find(hashes.begin(), hashes.end()) == hashes.end();
+}
 
 constexpr const SoundEventName* FindSoundEventName(std::string_view name) noexcept {
     const auto found = std::find_if(kSoundEventNames.begin(), kSoundEventNames.end(), [name](const auto& event) {
