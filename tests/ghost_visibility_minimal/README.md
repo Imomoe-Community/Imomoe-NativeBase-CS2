@@ -150,5 +150,5 @@ unload or reload this diagnostic plugin.
 
 Reset or replace a BOT between first-acquisition and remembered-target trials
 so retained BOT memory does not contaminate the no-prior-contact case. A RCON
-counter is call-site evidence only; Mai must visually accept the real BOT
-behavior on the live client. This test has no client-rendering/alpha component.
+counter only confirms that the call site ran. The maintainer must verify BOT
+behavior on a live client. This test has no client-rendering/alpha component.

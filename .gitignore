@@ -30,6 +30,6 @@ desktop.ini
 *.core
 
 # Sensitive runtime configurations and secrets
-/.env
-/.env.*
-!/.env.example
+.env
+.env.*
+!.env.example
