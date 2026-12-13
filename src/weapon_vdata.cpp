@@ -38,6 +38,7 @@ struct Metadata {
     void* shotgunFire{};
     SchemaField controller{}, weaponType{};
     FirearmTypes firearms;
+    std::uint32_t taserType{};
     VDataField<std::int32_t> integers[2]{
         {"m_nNumBullets", kWeaponVDataNumBulletsBit, &WeaponVDataSnapshot::numBullets},
         {"m_nDamage", kWeaponVDataDamageBit, &WeaponVDataSnapshot::damage},
@@ -85,7 +86,7 @@ bool Resolve() {
     if (!next.gunFire || !next.shotgunFire ||
         !ResolveSchemaField("CBasePlayerPawn", "m_hController", sizeof(std::uint32_t), next.controller) ||
         !ResolveSchemaField("CCSWeaponBaseVData", "m_WeaponType", sizeof(std::uint32_t), next.weaponType) ||
-        !next.firearms.resolve()) return false;
+        !next.firearms.resolve() || !ResolveWeaponType("WEAPONTYPE_TASER", next.taserType)) return false;
     bool fieldsReady = true;
     next.forEachField([&](auto& field) { if (!field.resolve()) fieldsReady = false; });
     if (!fieldsReady) return false;
@@ -115,7 +116,7 @@ void BeginShot(polyhook::ParametersHandle params) {
     if (!vdata) return;
     std::uint32_t type{};
     std::memcpy(&type, vdata + g_metadata.weaponType.offset, sizeof(type));
-    if (!g_metadata.firearms.contains(type)) return;
+    if (!g_metadata.firearms.contains(type) && type != g_metadata.taserType) return;
 
     WeaponVDataSnapshot original;
     g_metadata.forEachField([&](const auto& field) {

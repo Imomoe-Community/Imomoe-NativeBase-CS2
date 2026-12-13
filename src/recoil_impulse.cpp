@@ -33,7 +33,6 @@ struct Metadata {
     void* impulse{};
     SchemaField aimService{};
     SchemaField controller{};
-    SchemaField subclassId{};
     SchemaField weaponType{};
     FirearmTypes firearms;
 };
@@ -57,7 +56,7 @@ thread_local ShotScope g_shot;
 
 bool RequiredImports() {
     return __s2sdk_GetGameConfigSignature && __s2sdk_GetGameConfigOffset &&
-           __s2sdk_GetEntityOwner && __s2sdk_GetMaxClients &&
+           __s2sdk_GetEntityOwner && __s2sdk_GetMaxClients && __s2sdk_GetWeaponVData &&
            __s2sdk_IsEntityPlayerPawn && __s2sdk_IsEntityPlayerController &&
            __s2sdk_EntHandleToEntPointer && __s2sdk_EntPointerToEntHandle &&
            __polyhook_HookDetour && __polyhook_FindDetour && __polyhook_AddCallback &&
@@ -94,8 +93,7 @@ bool Resolve() {
         return false;
     }
     // The shot wrapper also serves Zeus. Classify the actual weapon by VData.
-    if (!ResolveSchemaField("CBaseEntity", "m_nSubclassID", sizeof(std::uint32_t), next.subclassId) ||
-        !ResolveSchemaField("CCSWeaponBaseVData", "m_WeaponType", sizeof(std::uint32_t), next.weaponType)) return false;
+    if (!ResolveSchemaField("CCSWeaponBaseVData", "m_WeaponType", sizeof(std::uint32_t), next.weaponType)) return false;
     if (!next.firearms.resolve()) return false;
     g_metadata = next;
     return true;
@@ -130,10 +128,9 @@ Result ApplyImpulse(polyhook::HookHandle, polyhook::ParametersHandle args, std::
     try {
         if (!g_shot.matches(polyhook::GetArgument<void*>(args, 1))) return Result::Ignored;
         const auto weapon = g_shot.weapon;
-        const auto* entity = static_cast<const std::byte*>(EntityFromHandle(weapon));
+        const auto* entity = EntityFromHandle(weapon);
         if (!entity) return Result::Ignored;
-        // CBaseEntity's subclass ID is followed by its packed VData pointer.
-        const auto vdata = ReadField<const void*>(entity + sizeof(std::uint32_t), g_metadata.subclassId);
+        const auto* vdata = s2sdk::GetWeaponVData(weapon);
         if (!vdata || !g_metadata.firearms.contains(ReadField<std::uint32_t>(vdata, g_metadata.weaponType))) return Result::Ignored;
         const auto pawn = s2sdk::GetEntityOwner(weapon);
         auto* pawnEntity = EntityFromHandle(pawn);

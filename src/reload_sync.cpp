@@ -62,7 +62,6 @@ std::array<MidHook, kFullSignatures.size()> g_fullHooks{};
 #if defined(__linux__)
 std::array<std::uintptr_t, kFullCallerSignatures.size()> g_fullCallerReturns{};
 #endif
-std::int32_t g_subclassOffset{-1};
 std::int32_t g_reserveClipsOffset{-1};
 struct SyncSchema {
     SchemaField movementServices{};
@@ -125,7 +124,7 @@ bool RequiredImportsAvailable(bool synchronize) noexcept {
 bool FullReloadImportsAvailable() noexcept {
     const bool available = __polyhook_HookDetour2 && __polyhook_GetRegisterUInt32 && __polyhook_SetRegisterUInt32 &&
            __polyhook_GetRegisterUInt64 && __polyhook_SetRegisterUInt64 && __polyhook_GetRegisterPointer &&
-           __s2sdk_GetEntityOwner && __s2sdk_EntHandleToEntPointer &&
+           __s2sdk_GetEntityOwner && __s2sdk_EntHandleToEntPointer && __s2sdk_GetWeaponVData &&
            __s2sdk_GetEntSchemaEnt2 &&
            __s2sdk_GetMaxClients && __s2sdk_PlayerSlotToEntHandle && __s2sdk_IsClientInGame && __s2sdk_GetClientPawn;
 #if defined(__linux__)
@@ -213,11 +212,10 @@ bool RequiredSyncSchemaAvailable() noexcept {
 }
 
 bool RequiredFullSchemaAvailable() noexcept {
-    if (g_subclassOffset >= 0 && g_reserveClipsOffset >= 0) return true;
+    if (g_reserveClipsOffset >= 0) return true;
     if (!RequiredSyncSchemaAvailable()) return false;
-    g_subclassOffset = ProbeSchemaOffset("CBaseEntity", "m_nSubclassID");
     g_reserveClipsOffset = ProbeSchemaOffset("CCSWeaponBaseVData", "m_bReserveAmmoAsClips");
-    return g_subclassOffset >= 0 && g_reserveClipsOffset >= 0;
+    return g_reserveClipsOffset >= 0;
 }
 
 template <typename T>
@@ -231,10 +229,8 @@ bool IsFullMagazine(const PlayerIdentity& player) noexcept {
     try {
         if (!SameTarget(player)) return false;
         auto* const weapon = s2sdk::EntHandleToEntPointer(player.weapon);
-        if (!weapon || g_subclassOffset < 0 || g_reserveClipsOffset < 0) return false;
-        const auto subclass = ReadAt<std::uint32_t>(weapon, g_subclassOffset);
-        void* data{};
-        std::memcpy(&data, static_cast<std::uint8_t*>(weapon) + g_subclassOffset + sizeof(subclass), sizeof(data));
+        if (!weapon || g_reserveClipsOffset < 0) return false;
+        const auto* data = s2sdk::GetWeaponVData(player.weapon);
         if (!data || ReadAt<std::uint8_t>(data, g_reserveClipsOffset) == 0) return false;
         const int reserve = ReadAt<std::int32_t>(weapon, g_syncSchema.reserve.offset);
         const int clip = ReadAt<std::int32_t>(weapon, g_syncSchema.clip.offset);
@@ -786,7 +782,6 @@ ReloadPolicyResult StopReloadPolicy(bool immediate) noexcept {
     if (immediate) {
         g_policy.fullReceipts.fill(std::nullopt);
         g_policy.fullReceiptCount = 0;
-        g_subclassOffset = -1;
         g_reserveClipsOffset = -1;
 #if defined(__linux__)
         g_fullCallerReturns.fill(0);

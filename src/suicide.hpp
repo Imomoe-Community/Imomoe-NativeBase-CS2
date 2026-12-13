@@ -9,11 +9,17 @@ namespace funrounds::native::detail {
 
 using PlayerCanAcquireCallback = std::int32_t (*)(std::int32_t pawnHandle,
                                                    std::int32_t controllerHandle);
+using PlayerCanAcquireItemCallback = std::int32_t (*)(std::int32_t pawnHandle,
+                                                       std::int32_t controllerHandle,
+                                                       std::int32_t itemHandle);
 
 bool HasSuicideSupport();
+bool HasPlayerCanAcquireItemSupport();
 std::int32_t LookAtWeaponButtonState(std::int32_t pawnHandle);
 bool HookPlayerCanAcquire(PlayerCanAcquireCallback callback);
 bool UnhookPlayerCanAcquire(PlayerCanAcquireCallback callback);
+bool HookPlayerCanAcquireItem(PlayerCanAcquireItemCallback callback);
+bool UnhookPlayerCanAcquireItem(PlayerCanAcquireItemCallback callback);
 bool ShutdownSuicide() noexcept;
 
 } // namespace funrounds::native::detail

@@ -13,6 +13,8 @@
 #include <cstdint>
 #include <memory>
 #include <mutex>
+#include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -38,14 +40,19 @@ namespace funrounds::native::detail {
 namespace {
 
 constexpr auto kClientVTable = VTableKey{"CServerSideClient"};
-constexpr NetworkMessageId kSpottedEntityUpdateMessageId = 325;
-// EBaseGameEvents::GE_SosStartSoundEvent in the paired SourceSDK gameevents.proto.
-constexpr NetworkMessageId kSosStartSoundEventMessageId = 208;
+constexpr std::string_view kSpottedEntityUpdateMessageName = "CCSUsrMsg_ProcessSpottedEntityUpdate";
+constexpr std::string_view kSosStartSoundEventMessageName = "CMsgSosStartSoundEvent";
+constexpr std::string_view kFireBulletsMessageName = "CMsgTEFireBullets";
 
 struct SosStartSoundEventFields {
     const google::protobuf::Descriptor* descriptor{};
     const google::protobuf::FieldDescriptor* sourceEntityIndex{};
     const google::protobuf::FieldDescriptor* soundEventHash{};
+};
+
+struct FireBulletsFields {
+    const google::protobuf::Descriptor* descriptor{};
+    const google::protobuf::FieldDescriptor* soundType{};
 };
 
 polyhook::ResultType SendNetMessageCallback(polyhook::HookHandle,
@@ -110,6 +117,12 @@ private:
 GhostRadarHookState g_state;
 INetworkMessages* g_networkMessages{};
 IVEngineServer2* g_engineServer{};
+ISoundOpSystem* g_soundSystem{};
+NetworkMessageId g_spottedMessageId{-1};
+NetworkMessageId g_sosStartSoundMessageId{-1};
+NetworkMessageId g_fireBulletsMessageId{-1};
+SchemaField g_pawnControllerField{};
+bool g_messageMapEndRegistered{};
 ghost_radar::SendInvocationGate g_sendGate;
 std::atomic<std::shared_ptr<const GhostRadarSnapshot>> g_snapshot;
 struct MutedSteps {
@@ -117,9 +130,12 @@ struct MutedSteps {
     std::int32_t entityIndex;
 };
 std::atomic<std::shared_ptr<const std::vector<MutedSteps>>> g_mutedSteps;
+std::atomic<std::shared_ptr<const std::vector<ghost_passive_sound::DeafListener>>> g_deafListeners;
 SosStartSoundEventFields g_sosStartSoundFields;
+FireBulletsFields g_fireBulletsFields;
 std::atomic<std::shared_ptr<const std::vector<std::uint32_t>>> g_passiveSoundEventHashes;
 std::atomic<bool> g_passiveSoundMessagesReady{};
+std::atomic<bool> g_deafnessReady{};
 std::atomic<std::uint32_t> g_activePreCallbacks{};
 std::atomic<std::uint32_t> g_activePostCallbacks{};
 std::atomic<std::uint32_t> g_pendingFrames{};
@@ -217,10 +233,48 @@ bool ResolveSpottedUpdateFields(const google::protobuf::Message& message,
     return true;
 }
 
+void GhostRadarMessageMapEndCallback() noexcept {
+    ForgetGhostRadarTargetsForMapEnd();
+}
+
+INetworkSerializerPB* ResolveNetMessage(INetworkMessages& messages, std::string_view protoName) noexcept {
+    try {
+        // Registered names have the form "<ProtoTypeName> [<message id>]".
+        std::string query(protoName);
+        query.append(" [");
+        auto* const serializer = messages.FindNetworkMessagePartial(query.c_str());
+        if (serializer == nullptr || serializer->m_MessageId <= 0) {
+            return nullptr;
+        }
+        const char* const registered = serializer->m_szName.Get();
+        if (registered == nullptr || !std::string_view(registered).starts_with(query)) {
+            return nullptr;
+        }
+        return serializer;
+    } catch (...) {
+        return nullptr;
+    }
+}
+
+bool ResolveFireBulletsFields(const google::protobuf::Message& message,
+                              FireBulletsFields& fields) noexcept {
+    const auto* const descriptor = message.GetDescriptor();
+    if (descriptor == nullptr || descriptor->name() != kFireBulletsMessageName) {
+        return false;
+    }
+    const auto* const soundType = descriptor->FindFieldByName("sound_type");
+    if (soundType == nullptr || soundType->is_repeated() || soundType->number() != 10 ||
+        soundType->type() != google::protobuf::FieldDescriptor::TYPE_INT32) {
+        return false;
+    }
+    fields = {descriptor, soundType};
+    return true;
+}
+
 bool ResolveSosStartSoundEventFields(const google::protobuf::Message& message,
                                      SosStartSoundEventFields& fields) noexcept {
     const auto* const descriptor = message.GetDescriptor();
-    if (descriptor == nullptr) {
+    if (descriptor == nullptr || descriptor->name() != kSosStartSoundEventMessageName) {
         return false;
     }
     const auto* const sourceEntityIndex = descriptor->FindFieldByName("source_entity_index");
@@ -244,11 +298,12 @@ bool ReadSosStartSoundEvent(const google::protobuf::Message& message,
         return false;
     }
     const auto* const reflection = message.GetReflection();
-    if (reflection == nullptr || !reflection->HasField(message, fields.sourceEntityIndex) ||
-        !reflection->HasField(message, fields.soundEventHash)) {
+    if (reflection == nullptr || !reflection->HasField(message, fields.soundEventHash)) {
         return false;
     }
-    sourceEntityIndex = reflection->GetInt32(message, fields.sourceEntityIndex);
+    sourceEntityIndex = reflection->HasField(message, fields.sourceEntityIndex)
+                            ? reflection->GetInt32(message, fields.sourceEntityIndex)
+                            : -1;
     soundEventHash = reflection->GetUInt32(message, fields.soundEventHash);
     return true;
 }
@@ -260,9 +315,10 @@ bool ShouldFilterPassiveSoundMessage(const CServerSideClientBase* client,
         !g_passiveSoundMessagesReady.load(std::memory_order_acquire)) {
         return false;
     }
+    const auto deafListeners = g_deafListeners.load(std::memory_order_acquire);
     const auto mutedSteps = g_mutedSteps.load(std::memory_order_acquire);
     const auto hiddenTargets = snapshot ? CurrentGhostVisibilityTargets() : nullptr;
-    if (!mutedSteps && !hiddenTargets) {
+    if ((!deafListeners || deafListeners->empty()) && !mutedSteps && !hiddenTargets) {
         return false;
     }
     const auto* const proto = message->AsMessage();
@@ -281,15 +337,33 @@ bool ShouldFilterPassiveSoundMessage(const CServerSideClientBase* client,
         return false;
     }
 
-    if (mutedSteps && ghost_passive_sound::IsKnownPassiveSoundEvent(soundEventHash, *passiveSoundEventHashes) &&
+    const bool isPassiveFootstep =
+        ghost_passive_sound::IsKnownPassiveSoundEvent(soundEventHash, *passiveSoundEventHashes);
+    const std::int32_t recipientSlot = client->GetPlayerSlot().Get();
+    const std::int32_t liveUserId = client->GetUserID().Get();
+    if (deafListeners && !deafListeners->empty() &&
+        ghost_passive_sound::IsDeafRecipient(recipientSlot, liveUserId, *deafListeners)) {
+        if (isPassiveFootstep) {
+            return true;
+        }
+        if (g_soundSystem != nullptr) {
+            const char* const eventName = g_soundSystem->GetSoundEventName(soundEventHash);
+            if (eventName != nullptr && ghost_passive_sound::IsGunfireSoundEventName(eventName)) {
+                return true;
+            }
+        }
+    }
+
+    if (sourceEntityIndex < 0) {
+        return false;
+    }
+    if (mutedSteps && isPassiveFootstep &&
         std::ranges::any_of(*mutedSteps, [=](const auto& pawn) { return pawn.entityIndex == sourceEntityIndex; })) {
         return true;
     }
     if (!snapshot || !hiddenTargets) {
         return false;
     }
-    const std::int32_t recipientSlot = client->GetPlayerSlot().Get();
-    const std::int32_t liveUserId = client->GetUserID().Get();
     if (!ghost_radar::IsCurrentRecipient(recipientSlot, liveUserId, snapshot->recipientUserIds)) {
         return false;
     }
@@ -352,11 +426,11 @@ polyhook::ResultType SuppressUntrackedGhostMessage(polyhook::ParametersHandle pa
             return SuppressUnfilteredMessage(result);
         }
         const auto messageId = message->GetMessageId();
-        if (messageId == kSpottedEntityUpdateMessageId) {
+        if (g_state.ready.load(std::memory_order_acquire) && messageId == g_spottedMessageId) {
             return SuppressUnfilteredMessage(result);
         }
-        if (messageId != kSosStartSoundEventMessageId ||
-            !g_passiveSoundMessagesReady.load(std::memory_order_acquire)) {
+        if (!g_passiveSoundMessagesReady.load(std::memory_order_acquire) ||
+            messageId != g_sosStartSoundMessageId) {
             return polyhook::ResultType::Ignored;
         }
 
@@ -394,14 +468,52 @@ polyhook::ResultType SendNetMessagePre(polyhook::ParametersHandle parameters,
         }
 
         const auto messageId = message->GetMessageId();
-        if (messageId == kSosStartSoundEventMessageId) {
+        if (g_passiveSoundMessagesReady.load(std::memory_order_acquire) &&
+            messageId == g_sosStartSoundMessageId) {
             const auto snapshot = g_snapshot.load(std::memory_order_acquire);
             if (ShouldFilterPassiveSoundMessage(client, message, snapshot.get())) {
                 return SuppressUnfilteredMessage(result);
             }
             return polyhook::ResultType::Ignored;
         }
-        if (messageId != kSpottedEntityUpdateMessageId) {
+        if (g_deafnessReady.load(std::memory_order_acquire) &&
+            messageId == g_fireBulletsMessageId) {
+            const auto deafListeners = g_deafListeners.load(std::memory_order_acquire);
+            if (!deafListeners || deafListeners->empty()) {
+                return polyhook::ResultType::Ignored;
+            }
+            const std::int32_t recipientSlot = client->GetPlayerSlot().Get();
+            const std::int32_t liveUserId = client->GetUserID().Get();
+            if (!ghost_passive_sound::IsDeafRecipient(recipientSlot, liveUserId, *deafListeners)) {
+                return polyhook::ResultType::Ignored;
+            }
+            replacement.reset(message->Clone());
+            if (!replacement) {
+                return polyhook::ResultType::Ignored;
+            }
+            const auto* const clonedProto = replacement->AsMessage();
+            if (clonedProto == nullptr ||
+                clonedProto->GetDescriptor() != g_fireBulletsFields.descriptor ||
+                clonedProto->GetReflection() == nullptr) {
+                return polyhook::ResultType::Ignored;
+            }
+            auto* const mutableProto = const_cast<google::protobuf::Message*>(clonedProto);
+            mutableProto->GetReflection()->SetInt32(
+                mutableProto, g_fireBulletsFields.soundType, ghost_passive_sound::kSilentFireBulletsSoundType);
+            auto* const invocation = g_sendFrames.Get(*invocationIndex);
+            if (invocation == nullptr) {
+                return polyhook::ResultType::Ignored;
+            }
+            *invocation = SendFrame{true,
+                                    client,
+                                    const_cast<CNetMessage*>(message),
+                                    replacement.get()};
+            replacement.release();
+            g_pendingFrames.fetch_add(1, std::memory_order_acq_rel);
+            polyhook::SetArgumentPointer(parameters, 1, invocation->replacementMessage);
+            return polyhook::ResultType::Ignored;
+        }
+        if (messageId != g_spottedMessageId) {
             return polyhook::ResultType::Ignored;
         }
 
@@ -546,12 +658,15 @@ bool InitializeGhostRadarMessages() noexcept {
             s2sdk::QueryInterface("networksystem", NETWORKMESSAGES_INTERFACE_VERSION));
         g_engineServer = static_cast<IVEngineServer2*>(
             s2sdk::QueryInterface("engine2", INTERFACEVERSION_VENGINESERVER));
-        if (g_networkMessages == nullptr || g_engineServer == nullptr ||
-            g_networkMessages->FindNetworkMessageById(kSpottedEntityUpdateMessageId) == nullptr) {
+        INetworkSerializerPB* const spottedSerializer =
+            g_networkMessages ? ResolveNetMessage(*g_networkMessages, kSpottedEntityUpdateMessageName) : nullptr;
+        if (g_networkMessages == nullptr || g_engineServer == nullptr || spottedSerializer == nullptr) {
             g_networkMessages = nullptr;
             g_engineServer = nullptr;
+            g_spottedMessageId = -1;
             return false;
         }
+        g_spottedMessageId = spottedSerializer->m_MessageId;
 
         g_state.clientVTable = ProbeVTable(kClientVTable);
         if (g_state.clientVTable == nullptr) {
@@ -584,6 +699,10 @@ bool InitializeGhostRadarMessages() noexcept {
             return false;
         }
 
+        if (!g_messageMapEndRegistered && __s2sdk_OnMapEnd_Register && __s2sdk_OnMapEnd_Unregister) {
+            s2sdk::OnMapEnd_Register(GhostRadarMessageMapEndCallback);
+            g_messageMapEndRegistered = true;
+        }
         g_state.ready.store(true, std::memory_order_release);
         return true;
     } catch (...) {
@@ -626,7 +745,8 @@ bool InitializeGhostPassiveSoundMessages() noexcept {
             return false;
         }
 
-        INetworkSerializerPB* const serializer = g_networkMessages->FindNetworkMessageById(kSosStartSoundEventMessageId);
+        INetworkSerializerPB* const serializer =
+            ResolveNetMessage(*g_networkMessages, kSosStartSoundEventMessageName);
         if (serializer == nullptr) {
             return false;
         }
@@ -637,11 +757,47 @@ bool InitializeGhostPassiveSoundMessages() noexcept {
             return false;
         }
 
+        g_soundSystem = soundSystem;
+        g_sosStartSoundMessageId = serializer->m_MessageId;
         g_sosStartSoundFields = fields;
         g_passiveSoundEventHashes.store(
             std::make_shared<const std::vector<std::uint32_t>>(std::move(passiveSoundEventHashes)),
             std::memory_order_release);
         g_passiveSoundMessagesReady.store(true, std::memory_order_release);
+        return true;
+    } catch (...) {
+        return false;
+    }
+}
+
+bool InitializePlayerDeafness() noexcept {
+    if (g_deafnessReady.load(std::memory_order_acquire)) {
+        return true;
+    }
+    if (!InitializeGhostPassiveSoundMessages() || g_networkMessages == nullptr ||
+        g_engineServer == nullptr || g_soundSystem == nullptr ||
+        !__s2sdk_PlayerSlotToEntHandle || !__s2sdk_GetClientPawn) {
+        return false;
+    }
+    try {
+        if (!ResolveSchemaField("CBasePlayerPawn", "m_hController", sizeof(std::uint32_t), g_pawnControllerField)) {
+            return false;
+        }
+        INetworkSerializerPB* const serializer =
+            ResolveNetMessage(*g_networkMessages, kFireBulletsMessageName);
+        if (serializer == nullptr) {
+            return false;
+        }
+        const std::unique_ptr<CNetMessage> sample(serializer->AllocateMessage());
+        FireBulletsFields fields;
+        const auto* const proto = sample ? sample->AsMessage() : nullptr;
+        if (proto == nullptr || !ResolveFireBulletsFields(*proto, fields)) {
+            return false;
+        }
+
+        g_fireBulletsMessageId = serializer->m_MessageId;
+        g_fireBulletsFields = fields;
+        g_deafnessReady.store(true, std::memory_order_release);
         return true;
     } catch (...) {
         return false;
@@ -655,6 +811,51 @@ std::shared_ptr<const GhostRadarSnapshot> CurrentGhostRadarSnapshot() noexcept {
 void ForgetGhostRadarTargetsForMapEnd() noexcept {
     g_snapshot.store(nullptr, std::memory_order_release);
     g_mutedSteps.store(nullptr, std::memory_order_release);
+    g_deafListeners.store(nullptr, std::memory_order_release);
+}
+
+bool SetPlayerDeafness(std::int32_t pawnHandle, bool deaf) {
+    const auto previous = g_deafListeners.load(std::memory_order_acquire);
+    if (!deaf && (!previous || !std::ranges::any_of(*previous, [=](const auto& entry) {
+            return entry.pawnHandle == pawnHandle;
+        }))) {
+        return true;
+    }
+
+    std::int32_t slot = -1;
+    std::int32_t userId = ghost_radar::kInvalidUserId;
+    if (deaf) {
+        if (!InitializePlayerDeafness()) {
+            return false;
+        }
+        auto* const pawn = static_cast<std::byte*>(EntityFromHandle(pawnHandle));
+        std::int32_t resolvedPawn = -1;
+        std::int32_t controllerHandle = -1;
+        if (!ResolvePlayerIdentity(pawn, g_pawnControllerField, slot, resolvedPawn, controllerHandle) ||
+            resolvedPawn != pawnHandle) {
+            return false;
+        }
+        userId = g_engineServer->GetPlayerUserId(CPlayerSlot(slot)).Get();
+        if (userId == ghost_radar::kInvalidUserId) {
+            return false;
+        }
+    }
+
+    auto next = std::make_shared<std::vector<ghost_passive_sound::DeafListener>>();
+    if (previous) {
+        *next = *previous;
+    }
+    std::erase_if(*next, [=](const auto& entry) {
+        return entry.pawnHandle == pawnHandle || (deaf && entry.slot == slot);
+    });
+    if (deaf) {
+        next->push_back(ghost_passive_sound::DeafListener{pawnHandle, slot, userId});
+    }
+    if (next->empty()) {
+        next.reset();
+    }
+    g_deafListeners.store(std::move(next), std::memory_order_release);
+    return true;
 }
 
 bool SetPlayerFootstepsSuppressed(std::int32_t handle, bool suppress) {
@@ -764,12 +965,29 @@ bool SetGhostRadarTargets(const plg::vector<std::int32_t>& fullPawnHandles,
 bool ShutdownGhostRadar() noexcept {
     const bool passiveNoiseClean = ShutdownGhostPassiveNoise();
     const bool stateFilterClean = ShutdownGhostRadarStateFilter();
+    g_deafnessReady.store(false, std::memory_order_release);
     g_passiveSoundMessagesReady.store(false, std::memory_order_release);
     g_state.ready.store(false, std::memory_order_release);
+    if (g_messageMapEndRegistered) {
+        try {
+            if (__s2sdk_OnMapEnd_Unregister) {
+                s2sdk::OnMapEnd_Unregister(GhostRadarMessageMapEndCallback);
+            }
+            g_messageMapEndRegistered = false;
+        } catch (...) {
+            return false;
+        }
+    }
     ForgetGhostRadarTargetsForMapEnd();
     if (g_state.hook == nullptr) {
         g_sosStartSoundFields = {};
+        g_fireBulletsFields = {};
+        g_spottedMessageId = -1;
+        g_sosStartSoundMessageId = -1;
+        g_fireBulletsMessageId = -1;
+        g_pawnControllerField = {};
         g_passiveSoundEventHashes.store(nullptr, std::memory_order_release);
+        g_soundSystem = nullptr;
         g_networkMessages = nullptr;
         g_engineServer = nullptr;
         return passiveNoiseClean && stateFilterClean;
@@ -790,7 +1008,13 @@ bool ShutdownGhostRadar() noexcept {
     g_state.clientVTable = nullptr;
     g_state.ready.store(false, std::memory_order_release);
     g_sosStartSoundFields = {};
+    g_fireBulletsFields = {};
+    g_spottedMessageId = -1;
+    g_sosStartSoundMessageId = -1;
+    g_fireBulletsMessageId = -1;
+    g_pawnControllerField = {};
     g_passiveSoundEventHashes.store(nullptr, std::memory_order_release);
+    g_soundSystem = nullptr;
     g_networkMessages = nullptr;
     g_engineServer = nullptr;
     return passiveNoiseClean && stateFilterClean;
@@ -808,6 +1032,14 @@ extern "C" PLUGIN_API bool HasGhostPassiveSoundMessageSupport() {
     return funrounds::native::detail::InitializeGhostPassiveSoundMessages();
 }
 
+extern "C" PLUGIN_API bool HasPlayerDeafnessSupport() noexcept {
+    try {
+        return funrounds::native::detail::InitializePlayerDeafness();
+    } catch (...) {
+        return false;
+    }
+}
+
 extern "C" PLUGIN_API bool SetGhostRadarTargets(const plg::vector<std::int32_t>& fullPawnHandles,
                                                const plg::vector<std::uint64_t>& enemyRecipientMasks) {
     return funrounds::native::detail::SetGhostRadarTargets(fullPawnHandles, enemyRecipientMasks);
@@ -816,6 +1048,14 @@ extern "C" PLUGIN_API bool SetGhostRadarTargets(const plg::vector<std::int32_t>&
 extern "C" PLUGIN_API bool SetPlayerFootstepsSuppressed(std::int32_t pawn, bool suppress) noexcept {
     try {
         return funrounds::native::detail::SetPlayerFootstepsSuppressed(pawn, suppress);
+    } catch (...) {
+        return false;
+    }
+}
+
+extern "C" PLUGIN_API bool SetPlayerDeafness(std::int32_t pawnHandle, bool deaf) noexcept {
+    try {
+        return funrounds::native::detail::SetPlayerDeafness(pawnHandle, deaf);
     } catch (...) {
         return false;
     }

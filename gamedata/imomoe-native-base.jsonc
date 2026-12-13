@@ -50,8 +50,8 @@
       // CDecoyProjectile's settle Think. Virtual Detonate is a no-op.
       "FunRounds::DecoyDetonateThink": {
         "library": "server",
-        "win64": "40 55 56 48 8B EC 48 83 EC 58 48 8D 55 D8 48 8B F1 E8 2A 34 A0 FF 48 8B C8 E8 A2 21 85 FF 0F 2F 05 23 96 DA 00 76 39 48 8B 56",
-        "linuxsteamrt64": "55 48 89 E5 41 57 41 56 41 55 41 54 53 48 89 FB 48 83 EC 18 E8 C7 1D 8D FF 66 0F D6 45 C0 F3 0F 10 55 C4 F3 0F 11 4D C8 F3 0F 59 C9"
+        "win64": "40 55 56 48 8B EC 48 83 EC 58 48 8D 55 D8 48 8B F1 E8 ? ? ? ? 48 8B C8 E8 ? ? ? ? 0F 2F 05 ? ? ? ? 76 39 48 8B 56",
+        "linuxsteamrt64": "55 48 89 E5 41 57 41 56 41 55 41 54 53 48 89 FB 48 83 EC 18 E8 ? ? ? ? 66 0F D6 45 C0 F3 0F 10 55 C4 F3 0F 11 4D C8 F3 0F 59 C9"
       },
       // CS2 build 26879581: per-pawn flash judgement before blind/ring updates.
       "FunRounds::FlashbangJudge": {
@@ -78,8 +78,8 @@
       },
       "FunRounds::RecoilImpulse::Callsite": {
         "library": "server",
-        "win64": "F3 0F 10 94 24 98 00 00 00 49 8B D6 48 8B 8E 50 0E 00 00 E8 24 B5 02 00",
-        "linuxsteamrt64": "F3 0F 10 4D C4 49 8B BC 24 18 11 00 00 4C 89 EE F3 0F 10 45 C0 E8 B4 2A 08 00"
+        "win64": "F3 0F 10 94 24 98 00 00 00 49 8B D6 48 8B 8E 50 0E 00 00 E8 ? ? ? ?",
+        "linuxsteamrt64": "F3 0F 10 4D C4 49 8B BC 24 18 11 00 00 4C 89 EE F3 0F 10 45 C0 E8 ? ? ? ?"
       },
       "FunRounds::RecoilImpulse::Apply": {
         "library": "server",
@@ -198,18 +198,18 @@
         "win64": "48 8B C4 48 89 58 08 48 89 70 10 48 89 78 20 4C 89 40 18 55 41 54 41 55 41 56 41 57 48 8D 6C 24 90 48 81 EC 70 01 00 00 45 33 FF 0F 29 70 C8 4C 8B E1 4C 89 7D B8 48 8B 0D 63 81 96 01 48 8D 05 B4 08 DE 00",
         "linuxsteamrt64": "55 48 8D 05 58 78 0A 01 48 89 E5 41 57 41 56 41 55 41 54 49 89 FC 53 48 81 EC"
       },
-      // ownerless econ factory and reserve preparation reached
-      // by the native multi-grenade drop path. The getter is exact because it
-      // consists of just a RIP-relative LEA of the econ system and return.
+      // ownerless econ factory and reserve preparation reached by the native
+      // multi-grenade drop path. WorldItemEconomy matches a verified E8 caller
+      // whose target is the 8-byte RIP-relative LEA getter + RET.
       "FunRounds::WorldItemEconomy": {
         "library": "server",
-        "win64": "48 8D 05 B9 85 E0 00 C3",
-        "linuxsteamrt64": "48 8D 05 89 C4 E2 00 C3"
+        "win64": "E8 ? ? ? ? 4C 8D 73 38 48 8B F0 49 39 2E 75 ? 48 8B CB",
+        "linuxsteamrt64": "E8 ? ? ? ? 49 8B 7D 38 48 89 C3 48 85 FF 0F 84 ? ? ? ? 48 8B 07"
       },
       "FunRounds::CreateWorldItem": {
         "library": "server",
-        "win64": "48 83 EC 48 48 C7 44 24 30 00 00 00 00 C7 44 24 28 04 00 00 00 C7 44 24 20 01 00 00 00 E8 2E 14 03 00 48 83 C4 48",
-        "linuxsteamrt64": "55 41 B9 04 00 00 00 41 B8 01 00 00 00 48 89 E5 48 83 EC 08 6A 00 E8 E5 FD FF FF C9 C3"
+        "win64": "48 83 EC 48 48 C7 44 24 30 00 00 00 00 C7 44 24 28 04 00 00 00 C7 44 24 20 01 00 00 00 E8 ? ? ? ? 48 83 C4 48",
+        "linuxsteamrt64": "55 41 B9 04 00 00 00 41 B8 01 00 00 00 48 89 E5 48 83 EC 08 6A 00 E8 ? ? ? ? C9 C3"
       },
       "FunRounds::PrimeWorldGrenadeAmmo": {
         "library": "server",

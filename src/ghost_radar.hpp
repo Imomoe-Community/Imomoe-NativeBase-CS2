@@ -25,6 +25,8 @@ bool InitializeGhostRadarMessages() noexcept;
 bool GhostRadarMessagesReady() noexcept;
 bool InitializeGhostPassiveSoundMessages() noexcept;
 bool GhostPassiveSoundMessagesReady() noexcept;
+bool InitializePlayerDeafness() noexcept;
+bool SetPlayerDeafness(std::int32_t pawnHandle, bool deaf);
 bool InitializeGhostPassiveNoise() noexcept;
 bool GhostPassiveNoiseReady() noexcept;
 bool ShutdownGhostPassiveNoise() noexcept;

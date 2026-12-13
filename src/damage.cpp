@@ -158,7 +158,6 @@ struct DamageState {
     SchemaField playerPawn{};
     SchemaField activeWeapon{};
     SchemaField weaponType{};
-    SchemaField subclassId{};
     std::int32_t isWeaponSlot{-1};
     void* takeDamageAddress = nullptr;
     void* damageConstructorAddress = nullptr;
@@ -374,6 +373,7 @@ bool ResolveMask(const CSchemaEnumInfo* info, std::initializer_list<std::string_
 }
 
 bool ResolveDamageClassification() noexcept {
+    if (!__s2sdk_GetWeaponVData) return false;
     const auto* damage = FindEnum("DamageTypes_t", sizeof(std::uint32_t));
     const auto* flags = FindEnum("TakeDamageFlags_t", sizeof(std::uint64_t));
     const auto* weapons = FindEnum("CSWeaponType", sizeof(std::uint32_t));
@@ -389,8 +389,7 @@ bool ResolveDamageClassification() noexcept {
         !ResolveSchemaField("CCSPlayerController", "m_hPlayerPawn", sizeof(std::uint32_t), g_damage.playerPawn) ||
         !ResolveSchemaField("CBasePlayerPawn", "m_pWeaponServices", sizeof(void*), g_damage.weaponServices) ||
         !ResolveSchemaField("CPlayer_WeaponServices", "m_hActiveWeapon", sizeof(std::uint32_t), g_damage.activeWeapon) ||
-        !ResolveSchemaField("CCSWeaponBaseVData", "m_WeaponType", sizeof(std::uint32_t), g_damage.weaponType) ||
-        !ResolveSchemaField("CBaseEntity", "m_nSubclassID", sizeof(std::uint32_t), g_damage.subclassId)) {
+        !ResolveSchemaField("CCSWeaponBaseVData", "m_WeaponType", sizeof(std::uint32_t), g_damage.weaponType)) {
         return false;
     }
     constexpr std::array names{"WEAPONTYPE_PISTOL", "WEAPONTYPE_SUBMACHINEGUN", "WEAPONTYPE_RIFLE",
@@ -494,17 +493,26 @@ void* ResolvePlayerPawn(void* entity, std::int32_t handle) noexcept {
 std::int32_t ClassifyWeapon(void* attackerPawn, std::int32_t ability, std::uint32_t damageType) noexcept {
     const auto& meta = g_damage;
     void* weapon{};
-    if (!ResolveWeaponHandle(ability, weapon)) weapon = nullptr;
+    std::int32_t weaponHandle{-1};
+    if (ResolveWeaponHandle(ability, weapon) && weapon) {
+        weaponHandle = ability;
+    } else {
+        weapon = nullptr;
+    }
     if (!weapon && attackerPawn) {
         const auto* services = ReadField<void*>(attackerPawn, meta.weaponServices.offset);
         if (services) {
             const auto handle = ToApiHandle(ReadField<std::uint32_t>(services, meta.activeWeapon.offset));
-            if (!ResolveWeaponHandle(handle, weapon)) weapon = nullptr;
+            if (ResolveWeaponHandle(handle, weapon) && weapon) {
+                weaponHandle = handle;
+            } else {
+                weapon = nullptr;
+            }
         }
     }
-    if (!weapon) return kWeaponOther;
+    if (!weapon || weaponHandle == -1) return kWeaponOther;
 
-    void* data = ReadField<void*>(weapon, meta.subclassId.offset + static_cast<std::int32_t>(sizeof(std::uint32_t)));
+    void* data = s2sdk::GetWeaponVData(weaponHandle);
     if (!data) return kWeaponOther;
     const auto type = ReadField<std::uint32_t>(data, meta.weaponType.offset);
     if (type == meta.knifeType && (damageType & meta.knifeMask) != 0) return kWeaponKnife;

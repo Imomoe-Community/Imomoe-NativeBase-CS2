@@ -97,29 +97,34 @@ std::int32_t Create(Kind kind, const plg::vec3& position, const plg::vec3& veloc
             std::atan2(-velocity.z, std::hypot(velocity.x, velocity.y)) * radiansToDegrees,
             std::atan2(velocity.y, velocity.x) * radiansToDegrees, 0.f};
         const std::array<float, 3> angular{};
+        using s2sdk::WeaponDefIndex;
         void* projectile{};
         switch (kind) {
             case Kind::He:
-                projectile = g_he(origin.data(), angles.data(), direction.data(), angular.data(), thrower, 44);
+                projectile = g_he(origin.data(), angles.data(), direction.data(), angular.data(), thrower,
+                                  static_cast<std::uint16_t>(WeaponDefIndex::HEGrenade));
                 break;
             case Kind::Flash:
-                projectile = g_flash(origin.data(), angles.data(), direction.data(), angular.data(), thrower, 43);
+                projectile = g_flash(origin.data(), angles.data(), direction.data(), angular.data(), thrower,
+                                     static_cast<std::uint16_t>(WeaponDefIndex::Flashbang));
                 break;
             case Kind::Decoy:
-                projectile = g_decoy(origin.data(), angles.data(), direction.data(), angular.data(), thrower, 47);
+                projectile = g_decoy(origin.data(), angles.data(), direction.data(), angular.data(), thrower,
+                                     static_cast<std::uint16_t>(WeaponDefIndex::Decoy));
                 break;
             case Kind::Smoke: {
                 // The stock position-only spawn passes no thrower and team 0.
                 const auto team = thrower
                     ? static_cast<int>(s2sdk::GetEntSchema2(thrower, "CBaseEntity", "m_iTeamNum", 0)) : 0;
-                projectile = g_smoke(origin.data(), angles.data(), direction.data(), angular.data(), thrower, 45, team);
+                projectile = g_smoke(origin.data(), angles.data(), direction.data(), angular.data(), thrower,
+                                     static_cast<std::uint16_t>(WeaponDefIndex::SmokeGrenade), team);
                 break;
             }
             case Kind::Molotov:
             case Kind::Incendiary:
                 // Spawn derives the incendiary flag and model from the item definition.
                 projectile = g_molotov(origin.data(), angles.data(), direction.data(), angular.data(), thrower,
-                    kind == Kind::Molotov ? MolotovItem{46} : MolotovItem{48});
+                    static_cast<MolotovItem>(kind == Kind::Molotov ? WeaponDefIndex::Molotov : WeaponDefIndex::IncGrenade));
                 break;
             default:
                 return kInvalid;

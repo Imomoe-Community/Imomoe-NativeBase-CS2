@@ -527,6 +527,45 @@ void shutdown_cannot_close_pre_admission_while_a_nested_send_frame_is_active() {
     require(!invocations.End(completed));
 }
 
+void deafness_policy_matches_exact_slot_userid_and_gunfire_events_only() {
+    using funrounds::native::ghost_passive_sound::DeafListener;
+    using funrounds::native::ghost_passive_sound::IsDeafRecipient;
+    using funrounds::native::ghost_passive_sound::IsGunfireSoundEventName;
+    using funrounds::native::ghost_radar::kInvalidUserId;
+
+    static_assert(IsGunfireSoundEventName("Weapon_AK47.Single"));
+    static_assert(IsGunfireSoundEventName("Weapon_AK47.SingleAccurate"));
+    static_assert(IsGunfireSoundEventName("Weapon_AWP.SingleDistant"));
+    static_assert(IsGunfireSoundEventName("Weapon_M4A1.Silenced"));
+    static_assert(IsGunfireSoundEventName("Weapon_M4A1.SilencedSingle"));
+    static_assert(IsGunfireSoundEventName("Weapon_USP.SilencedShot"));
+    static_assert(IsGunfireSoundEventName("Weapon_Glock.Burst"));
+    static_assert(IsGunfireSoundEventName("Weapon_Taser.Single"));
+    static_assert(!IsGunfireSoundEventName("Weapon_AK47.Clipout"));
+    static_assert(!IsGunfireSoundEventName("Weapon_AK47.BoltPull"));
+    static_assert(!IsGunfireSoundEventName("Weapon_AK47.Draw"));
+    static_assert(!IsGunfireSoundEventName("Weapon_C4.Beep"));
+    static_assert(!IsGunfireSoundEventName("Weapon_C4.Single"));
+    static_assert(!IsGunfireSoundEventName("Weapon_Knife.Slash"));
+    static_assert(!IsGunfireSoundEventName("Weapon_HEGrenade.Single"));
+    static_assert(!IsGunfireSoundEventName("Hostage.Breath"));
+    static_assert(!IsGunfireSoundEventName("Base.Footstep"));
+    static_assert(!IsGunfireSoundEventName("Weapon_.Single"));
+    static_assert(!IsGunfireSoundEventName("Weapon_AK47"));
+
+    const std::array listeners{
+        DeafListener{101, 2, 501},
+        DeafListener{102, 63, 702},
+    };
+    require(IsDeafRecipient(2, 501, listeners));
+    require(IsDeafRecipient(63, 702, listeners));
+    require(!IsDeafRecipient(2, 502, listeners));
+    require(!IsDeafRecipient(2, kInvalidUserId, listeners));
+    require(!IsDeafRecipient(1, 501, listeners));
+    require(!IsDeafRecipient(-1, 501, listeners));
+    require(!IsDeafRecipient(64, 702, listeners));
+}
+
 } // namespace
 
 int main() {
@@ -543,5 +582,6 @@ int main() {
     mismatched_post_arguments_do_not_select_or_release_an_outer_frame();
     invocation_overflow_skips_nested_frames_without_losing_outer_pairing();
     shutdown_cannot_close_pre_admission_while_a_nested_send_frame_is_active();
+    deafness_policy_matches_exact_slot_userid_and_gunfire_events_only();
     return 0;
 }

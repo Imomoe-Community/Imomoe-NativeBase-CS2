@@ -49,7 +49,6 @@ struct WorldItem {
 // WeaponSound_t::WEAPON_SOUND_SINGLE in the stock weapon VData sound map.
 constexpr std::uint32_t kSingleSound = 2;
 using ShootSounds = CUtlOrderedMap<std::uint32_t, CBufferString>;
-SchemaField g_subclass{};
 SchemaField g_shootSounds{};
 std::int16_t g_fireBulletsMessage{};
 bool g_impactHooked{};
@@ -191,8 +190,7 @@ s2sdk::ResultType BlockTemporaryShotMessage(void* message) noexcept {
 bool ResolveShotBroadcast() {
     if (g_fireBulletsMessage) return true;
     if (!__s2sdk_HookUserMessage || !__s2sdk_UnhookUserMessage || !__s2sdk_UserMessageFindMessageIdByName ||
-        !__s2sdk_PbGetUInt32 || !__s2sdk_PbGetInt32 || !__s2sdk_EmitSound ||
-        !ResolveSchemaField("CBaseEntity", "m_nSubclassID", sizeof(std::uint32_t), g_subclass) ||
+        !__s2sdk_PbGetUInt32 || !__s2sdk_PbGetInt32 || !__s2sdk_EmitSound || !__s2sdk_GetWeaponVData ||
         !ResolveSchemaField("CBasePlayerWeaponVData", "m_aShootSounds", sizeof(ShootSounds), g_shootSounds)) return false;
     const auto message = s2sdk::UserMessageFindMessageIdByName("CMsgTEFireBullets");
     if (!message || !s2sdk::HookUserMessage(message, BlockTemporaryShotMessage, s2sdk::HookMode::Pre)) return false;
@@ -200,11 +198,24 @@ bool ResolveShotBroadcast() {
     return true;
 }
 
-const ShootSounds* ReadShootSounds(const void* weapon) noexcept {
-    // CBaseEntity::GetVData in the paired SDK: the VData pointer follows the subclass token.
-    const std::byte* vdata{};
-    std::memcpy(&vdata, static_cast<const std::byte*>(weapon) + g_subclass.offset + g_subclass.size, sizeof(vdata));
+const ShootSounds* ReadShootSounds(std::int32_t weaponHandle) noexcept {
+    const auto* vdata = static_cast<const std::byte*>(s2sdk::GetWeaponVData(weaponHandle));
     return vdata ? reinterpret_cast<const ShootSounds*>(vdata + g_shootSounds.offset) : nullptr;
+}
+
+Economy DecodeWorldItemEconomy(const void* callerAddress) noexcept {
+    const auto* caller = static_cast<const std::byte*>(callerAddress);
+    if (!caller || caller[0] != std::byte{0xE8}) return nullptr;
+    std::int32_t relative{};
+    std::memcpy(&relative, caller + 1, sizeof(relative));
+    const auto* target = reinterpret_cast<const std::byte*>(
+        reinterpret_cast<std::intptr_t>(caller + 5) + relative);
+    // Expected getter body: LEA RAX, [RIP+disp32]; RET (48 8D 05 xx xx xx xx C3).
+    if (target[0] != std::byte{0x48} || target[1] != std::byte{0x8D} ||
+        target[2] != std::byte{0x05} || target[7] != std::byte{0xC3}) {
+        return nullptr;
+    }
+    return reinterpret_cast<Economy>(const_cast<std::byte*>(target));
 }
 
 bool ResolveWorldItem(bool withGrenadeAmmo) {
@@ -213,9 +224,15 @@ bool ResolveWorldItem(bool withGrenadeAmmo) {
             !__s2sdk_GetEntityOwner || !__s2sdk_RemoveEntity || !EnsureEngine()) {
             return false;
         }
+        constexpr auto kEconomyKey = SignatureKey{"FunRounds::WorldItemEconomy"};
         const auto create = reinterpret_cast<Factory>(ProbeSignature(SignatureKey{"FunRounds::CreateWorldItem"}));
-        const auto economy = reinterpret_cast<Economy>(ProbeSignature(SignatureKey{"FunRounds::WorldItemEconomy"}));
-        if (!create || !economy) return false;
+        const auto* economyCaller = ProbeSignature(kEconomyKey);
+        if (!create || !economyCaller) return false;
+        const auto economy = DecodeWorldItemEconomy(economyCaller);
+        if (!economy) {
+            InvalidGamedata(kEconomyKey.name());
+            return false;
+        }
         g_item.economy = economy();
         if (!g_item.economy) return false;
         g_item.create = create;
@@ -299,7 +316,7 @@ bool FireStockShot(std::int32_t shooter, WeaponDefIndex definition) {
     const auto clip = [weapon] { return s2sdk::GetEntSchema2(weapon, "CBasePlayerWeapon", "m_iClip1", 0); };
     const auto before = clip();
     if (before <= 0) return false;
-    const auto* sounds = ReadShootSounds(weapon);
+    const auto* sounds = ReadShootSounds(handle);
     const auto* single = sounds ? sounds->FindGetPtr(kSingleSound) : nullptr;
     if (!single || !single->Length()) return false;
     s2sdk::SetEntityOwner(handle, shooter);

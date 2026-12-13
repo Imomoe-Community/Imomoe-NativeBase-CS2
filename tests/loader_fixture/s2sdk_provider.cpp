@@ -1134,6 +1134,12 @@ extern "C" PLUGIN_API bool IsFakeClient(std::int32_t) { return false; }
 
 extern "C" PLUGIN_API std::uint16_t GetWeaponItemDefinition(std::int32_t) { return 0; }
 
+extern "C" PLUGIN_API void* GetWeaponVData(std::int32_t entityHandle) {
+    if (entityHandle == 18) return g_weapon.weaponData;
+    if (entityHandle == kSerialWeaponHandle) return g_serialWeapon.weaponData;
+    return nullptr;
+}
+
 #if defined(_MSC_VER)
 #pragma warning(disable : 4190)
 #endif

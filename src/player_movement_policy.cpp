@@ -180,7 +180,6 @@ bool SetFreeze(bool active, Eligibility eligibility) {
 // The engine's two jump implementations read this private ConVarData reference.
 // Supply a read-only view during the selected pawn's native jump evaluation;
 // neither the registered ConVar value nor its replication/callbacks are changed.
-constexpr std::size_t kBoolOffset = 0x58;
 constexpr auto kJumpRef = SignatureKey{"FunRounds::PlayerAutoJumpConVarLoad"};
 constexpr auto kLegacyJump = SignatureKey{"FunRounds::PlayerAutoJumpLegacy"};
 constexpr auto kModernJump = SignatureKey{"FunRounds::PlayerAutoJumpModern"};
@@ -202,12 +201,16 @@ bool ResolveJump() {
     g_state.modernJump.entry = ProbeSignature(kModernJump);
     const auto* load = static_cast<const std::byte*>(ProbeSignature(kJumpRef));
     if (!g_state.legacyJump.entry || !g_state.modernJump.entry || !load) return false;
-    // Both verified builds use MOV RAX,[RIP+rel32]; the following compare is
-    // the native first bool slot read at +0x58.
-    std::int32_t disp{};
-    std::memcpy(&disp, load + 3, sizeof(disp));
-    auto** ref = reinterpret_cast<ConVarData**>(reinterpret_cast<std::intptr_t>(load + 7) + disp);
-    const auto* data = *ref;
+    // Both verified builds use MOV RAX,[RIP+rel32] followed by CMP byte ptr [RAX+0x58],0.
+    // Assert the compare instruction displacement matches kConVarValueOffset so layout drift fails loudly.
+    if (load[0] != std::byte{0x48} || load[1] != std::byte{0x8B} || load[2] != std::byte{0x05} ||
+        load[7] != std::byte{0x80} || load[8] != std::byte{0x78} ||
+        load[9] != std::byte{kConVarValueOffset} || load[10] != std::byte{0x00}) {
+        InvalidGamedata(kJumpRef.name());
+        return false;
+    }
+    auto** ref = static_cast<ConVarData**>(DecodeConVarRefAddress(load));
+    const auto* data = ref ? *ref : nullptr;
     if (!data || data->GetType() != EConVarType_Bool || !data->GetName() || std::strcmp(data->GetName(), "sv_autobunnyhopping") != 0) {
         InvalidGamedata(kJumpRef.name());
         return false;
@@ -246,11 +249,11 @@ Result JumpGate(polyhook::HookHandle, polyhook::ParametersHandle params, std::in
         if (!base) return Result::Ignored;
         auto* effective = base;
         if (Eligible(MovementPawn(context - offset), g_state.jumpEligible) &&
-            reinterpret_cast<const std::byte*>(base)[kBoolOffset] == std::byte{0}) {
+            reinterpret_cast<const std::byte*>(base)[kConVarValueOffset] == std::byte{0}) {
             // SourceSDK notes the registered allocation is trimmed to the type;
             // copy only through the first bool read, never sizeof(ConVarData).
-            std::memcpy(read.view.data(), base, kBoolOffset + 1);
-            read.view[kBoolOffset] = std::byte{1};
+            std::memcpy(read.view.data(), base, kConVarBoolViewSize);
+            read.view[kConVarValueOffset] = std::byte{1};
             effective = reinterpret_cast<ConVarData*>(read.view.data());
         }
         if (original != effective) {

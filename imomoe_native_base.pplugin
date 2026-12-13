@@ -1,6 +1,6 @@
 {
   "$schema": "https://raw.githubusercontent.com/untrustedmodders/plugify/refs/tags/v3.1.0/schemas/plugin.schema.json",
-  "version": "0.9.1",
+  "version": "0.9.2",
   "name": "imomoe_native_base",
   "description": "Shared Source 2 engine bridges for Imomoe plugins",
   "author": "Mai Ooizumi",
@@ -493,7 +493,7 @@
       "name": "HasWeaponVDataOverrideSupport",
       "funcName": "HasWeaponVDataOverrideSupport",
       "group": "WeaponVData",
-      "description": "Checks both fire signatures, required imports, firearm types and weapon and pawn schema fields without installing hooks.",
+      "description": "Checks both fire signatures, required imports, firearm and Zeus types, and weapon and pawn schema fields without installing hooks.",
       "paramTypes": [],
       "retType": { "type": "bool" }
     },
@@ -501,7 +501,7 @@
       "name": "SetWeaponVDataOverrideCallback",
       "funcName": "SetWeaponVDataOverrideCallback",
       "group": "WeaponVData",
-      "description": "On the game thread, register one callback for equipped firearms or disable it using the same callback. Retry a refused detach after the shot returns.",
+      "description": "On the game thread, register one callback for equipped firearms and Zeus (CWeaponTaser), or disable it using the same callback. Retry a refused detach after the shot returns.",
       "paramTypes": [
         { "name": "enabled", "type": "bool", "ref": false },
         { "name": "callback", "type": "function", "prototype": "WeaponVDataOverrideCallback", "ref": false }
@@ -905,6 +905,34 @@
       "retType": { "type": "bool" }
     },
     {
+      "name": "HasPlayerCanAcquireItemSupport",
+      "funcName": "HasPlayerCanAcquireItemSupport",
+      "group": "Suicide",
+      "description": "Reports whether the item-aware CanAcquire hook and CEconEntity item-view schema are available.",
+      "paramTypes": [],
+      "retType": { "type": "bool" }
+    },
+    {
+      "name": "HookPlayerCanAcquireItem",
+      "funcName": "HookPlayerCanAcquireItem",
+      "group": "Suicide",
+      "description": "Hooks pickup acquisition decisions with the exact acquired item entity handle (or -1 if unbacked), sharing the CanAcquire detour cleanly with HookPlayerCanAcquire.",
+      "paramTypes": [
+        { "name": "callback", "type": "function", "prototype": "PlayerCanAcquireItemCallback", "ref": false }
+      ],
+      "retType": { "type": "bool" }
+    },
+    {
+      "name": "UnhookPlayerCanAcquireItem",
+      "funcName": "UnhookPlayerCanAcquireItem",
+      "group": "Suicide",
+      "description": "Removes the item-aware CanAcquire callback and detaches the shared detour when no CanAcquire callbacks remain.",
+      "paramTypes": [
+        { "name": "callback", "type": "function", "prototype": "PlayerCanAcquireItemCallback", "ref": false }
+      ],
+      "retType": { "type": "bool" }
+    },
+    {
       "name": "SupportsFirearmHeadContact",
       "funcName": "SupportsFirearmHeadContact",
       "group": "Damage",
@@ -1138,6 +1166,25 @@
       "paramTypes": [
         { "name": "pawnHandle", "type": "int32", "ref": false },
         { "name": "suppress", "type": "bool", "ref": false }
+      ],
+      "retType": { "type": "bool" }
+    },
+    {
+      "name": "HasPlayerDeafnessSupport",
+      "funcName": "HasPlayerDeafnessSupport",
+      "group": "GhostVisibility",
+      "description": "On the game thread, reports whether per-recipient suppression of footsteps and gunshot audio (preserving bullet tracers via CMsgTEFireBullets.sound_type) is ready.",
+      "paramTypes": [],
+      "retType": { "type": "bool" }
+    },
+    {
+      "name": "SetPlayerDeafness",
+      "funcName": "SetPlayerDeafness",
+      "group": "GhostVisibility",
+      "description": "On the game thread, enables or clears recipient-side footstep and gunshot muting for an exact live player pawn (matched by slot and userid). Clearing accepts an already retired handle. Voice, C4 and non-gunfire UI cues remain audible.",
+      "paramTypes": [
+        { "name": "pawnHandle", "type": "int32", "ref": false },
+        { "name": "deaf", "type": "bool", "ref": false }
       ],
       "retType": { "type": "bool" }
     },
@@ -1762,6 +1809,17 @@
       "paramTypes": [
         { "name": "pawnHandle", "type": "int32" },
         { "name": "controllerHandle", "type": "int32" }
+      ],
+      "retType": { "type": "int32" }
+    },
+    {
+      "name": "PlayerCanAcquireItemCallback",
+      "funcName": "PlayerCanAcquireItemCallback",
+      "description": "Synchronous pickup decision for exact player pawn, controller, and acquired item entity handles (-1 if not entity-backed). Return nonzero to deny pickup.",
+      "paramTypes": [
+        { "name": "pawnHandle", "type": "int32" },
+        { "name": "controllerHandle", "type": "int32" },
+        { "name": "itemHandle", "type": "int32" }
       ],
       "retType": { "type": "int32" }
     },

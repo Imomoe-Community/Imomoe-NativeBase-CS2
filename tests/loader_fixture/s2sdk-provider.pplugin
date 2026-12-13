@@ -218,6 +218,16 @@
       "retType": { "type": "uint16" }
     },
     {
+      "name": "GetWeaponVData",
+      "funcName": "GetWeaponVData",
+      "group": "Weapons",
+      "description": "Returns the fixture weapon VData pointer for fixture weapon handles.",
+      "paramTypes": [
+        { "name": "entityHandle", "type": "int32", "ref": false }
+      ],
+      "retType": { "type": "ptr64" }
+    },
+    {
       "name": "GetEntityClassname",
       "funcName": "GetEntityClassname",
       "group": "Entities",

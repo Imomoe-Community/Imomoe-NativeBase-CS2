@@ -38,6 +38,8 @@ bool ResolveSchemaField(const char* className, const char* fieldName, std::size_
                         std::source_location caller = std::source_location::current()) noexcept;
 bool ResolveSchemaHandle(const char* className, const char* fieldName,
                          std::source_location caller = std::source_location::current()) noexcept;
+bool ResolveWeaponType(std::string_view enumName, std::uint32_t& outValue,
+                       std::source_location caller = std::source_location::current()) noexcept;
 bool ResolvePlayerPawnComponentChain(SchemaField& field,
                                      std::source_location caller = std::source_location::current()) noexcept;
 
