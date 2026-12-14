@@ -1,6 +1,6 @@
 {
   "$schema": "https://raw.githubusercontent.com/untrustedmodders/plugify/refs/tags/v3.1.0/schemas/plugin.schema.json",
-  "version": "0.9.2",
+  "version": "0.9.3",
   "name": "imomoe_native_base",
   "description": "Shared Source 2 engine bridges for Imomoe plugins",
   "author": "Mai Ooizumi",
@@ -1337,6 +1337,33 @@
         { "name": "active", "type": "bool", "ref": false },
         { "name": "acceleration", "type": "float", "ref": false }
       ],
+      "retType": { "type": "bool" }
+    },
+    {
+      "name": "HasPlayerFactionRelationSupport",
+      "funcName": "HasPlayerFactionRelationSupport",
+      "group": "PlayerFaction",
+      "description": "Checks the platform's enemy and rules predicates without installing hooks.",
+      "paramTypes": [],
+      "retType": { "type": "bool" }
+    },
+    {
+      "name": "SetPlayerFactionTable",
+      "funcName": "SetPlayerFactionTable",
+      "group": "PlayerFaction",
+      "description": "On the game thread, replace all assignments by full pawn handle. Unequal lengths fail without changing the table. Ignore invalid pawns and nonpositive IDs; last valid assignment wins. Unassigned pairs use native rules; otherwise unequal IDs are enemies. An empty table clears overrides.",
+      "paramTypes": [
+        { "name": "pawnHandles", "type": "int32[]", "ref": false },
+        { "name": "factions", "type": "int32[]", "ref": false }
+      ],
+      "retType": { "type": "bool" }
+    },
+    {
+      "name": "ClearPlayerFactionTable",
+      "funcName": "ClearPlayerFactionTable",
+      "group": "PlayerFaction",
+      "description": "On the game thread, restore native relations and detach the faction hooks. Idempotent. Overrides also reset at map end.",
+      "paramTypes": [],
       "retType": { "type": "bool" }
     },
     {

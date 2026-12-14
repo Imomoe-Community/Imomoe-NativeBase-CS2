@@ -8,6 +8,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [0.9.3] - 2026-12-14
+
+- **玩家阵营 / Player factions:** 新增 `HasPlayerFactionRelationSupport`、`SetPlayerFactionTable` 和 `ClearPlayerFactionTable`。按完整 Pawn 句柄覆盖敌友关系，无需更改原生队伍或友伤设置。 / Override combat and BOT relations by full pawn handle without changing teams or friendly-fire settings. Unassigned pairs and self-damage retain native rules.
+
 ## [0.9.2] - 2026-12-13
 
 - **电击枪 VData 射程覆写 / Zeus VData range overrides:** `SetWeaponVDataOverrideCallback` 现覆盖 `WEAPONTYPE_TASER`（`CWeaponTaser`），支持不新增 Hook 实现远距/无限射程电击枪（保留原有后坐力冲量仅作用于实弹枪械的边界）。 / `SetWeaponVDataOverrideCallback` now also dispatches for `WEAPONTYPE_TASER` (`CWeaponTaser`), enabling extended and infinite Zeus range without adding new hooks while keeping `RecoilImpulse` firearm-only.

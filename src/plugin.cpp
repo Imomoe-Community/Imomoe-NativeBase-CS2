@@ -24,6 +24,7 @@
 #include "interactions.hpp"
 #include "movement_trace.hpp"
 #include "pose_move.hpp"
+#include "player_faction.hpp"
 #include "player_movement_policy.hpp"
 #include "private_volume.hpp"
 #include "recoil_impulse.hpp"
@@ -101,6 +102,7 @@ public:
         try {
             const bool hudClean = funrounds::native::detail::ShutdownCustomHud();
             const bool damageClean = funrounds::native::detail::ShutdownDamage();
+            const bool factionsClean = funrounds::native::detail::ShutdownPlayerFactions();
             const bool attackClean = funrounds::native::detail::ShutdownTargetAttack();
             const bool inputFilterClean = funrounds::native::detail::ShutdownAttackInputFilter();
             const bool commandAssistClean = funrounds::native::detail::ShutdownCommandAssist();
@@ -135,7 +137,7 @@ public:
 #endif
             if (!hudClean || !damageClean || !attackClean || !inputFilterClean || !commandAssistClean || !commandClean || !chronoClean || !c4Clean || !bigHeadClean || !suicideClean || !recoilImpulseClean || !reloadSyncClean || !fireRainClean || !standardGrenadesClean || !touchClean || !airMoveClean || !groundReverseClean || !ghostRadarClean ||
                 !ghostVisibilityClean || !privateVolumesClean || !silhouetteGlowClean || !poseMoveClean || !playerPoliciesClean || !teamFlashClean ||
-                !interactionsClean || !thirdPersonClean || !worldItemClean || !weaponVDataClean || !probeClean) {
+                !interactionsClean || !thirdPersonClean || !worldItemClean || !weaponVDataClean || !factionsClean || !probeClean) {
                 return plg::PluginResult{"Native hook cleanup could not be verified"};
             }
             funrounds::native::detail::ResetBurnMetadata();

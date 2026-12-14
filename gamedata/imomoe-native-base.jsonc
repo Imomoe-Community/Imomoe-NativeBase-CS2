@@ -2,6 +2,26 @@
   "$schema": "https://raw.githubusercontent.com/untrustedmodders/plugify-plugin-s2sdk/v3.5.2/schemas/gamedata.schema.json",
   "csgo": {
     "Signatures": {
+      // Server 2000952 / 2000951. The Linux entity overload inlines the pawn comparison.
+      "CCSPlayerPawn::IsOtherEnemy": {
+        "library": "server",
+        "win64": "40 53 48 83 EC 40 48 8B D9 48 85 D2 74 ? 48 8D 4C 24 20 48 C7 44 24 24 FF FF FF FF",
+        "linuxsteamrt64": "31 C0 48 85 F6 0F 84 ? ? ? ? 55 48 89 E5 41 54 53 48 89 FB 48 8D 7D D0 48 83 EC 20 C7 45 D4 FF FF FF FF C7 45 D8 FF FF FF FF"
+      },
+      "CCSPlayerPawn::IsOtherEnemyAttackerInfo": {
+        "library": "server",
+        "win64": "48 89 5C 24 08 57 48 83 EC 20 80 3A 00 48 8B DA 48 8B F9 0F 85 ? ? ? ? 48 8D 54 24 38 E8 ? ? ? ? 44 8B 43 08 44 39 00",
+        "linuxsteamrt64": "80 3E 00 74 ? 31 C0 C3 0F 1F 84 00 00 00 00 00 55 48 89 E5 41 55 41 54 49 89 FC 53 48 89 F3 48 83 EC 08 44 8B 6E 08 E8 ? ? ? ? 44 39 E8"
+      },
+      "CCSPlayerPawn::IsOtherEnemyEntity": {
+        "library": "server",
+        "linuxsteamrt64": "48 85 F6 0F 84 ? ? ? ? 55 48 89 E5 41 54 49 89 FC 48 89 F7 53 48 89 F3 48 83 EC 20 48 8B 06 FF 90 ? ? ? ? 48 8B 13 48 89 DF 84 C0"
+      },
+      "CCSGameRules::FPlayerCanTakeDamage": {
+        "library": "server",
+        "win64": "48 89 5C 24 08 48 89 6C 24 10 56 57 41 56 48 83 EC 20 49 8B F8 48 8B F2 4C 8B F1 4D 85 C0 0F 84 ? ? ? ? 49 8B 00 49 8B C8 FF 90 ? ? ? ? 84 C0",
+        "linuxsteamrt64": "55 48 89 E5 41 55 49 89 FD 41 54 49 89 F4 53 48 83 EC 08 48 85 D2 74 ? 48 8B 02 48 89 D3 48 89 D7 FF 90 ? ? ? ? 84 C0 74 ? 48 8B 03 48 89 DF FF 90 ? ? ? ? 84 C0"
+      },
       // CS2 BuildID 27045800: stock per-player setters (not the scripting wrappers).
       "CCSCustomHudLayout::SetHasClassForPlayer": {
         "library": "server",
