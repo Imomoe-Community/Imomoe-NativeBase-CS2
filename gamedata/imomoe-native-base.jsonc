@@ -51,11 +51,12 @@
       },
       // Completes and releases the Prepare Client Updates job on the network
       // server service, including its CheckTransmit dispatch (CS2 2000955).
-      // Linux GCC emits 3 identical FinishJob clones; matching the first is equivalent.
+      // Linux GCC emits 3 identical FinishJob clones; disambiguate the 3rd clone
+      // using the adjacent CNetworkServerService teardown prologue (no hardcoded rel32).
       "CNetworkServerService::FinishSnapshotPreparation": {
         "library": "engine2",
         "win64": "40 53 48 83 EC 20 48 8B D9 48 8B 89 C8 01 00 00 48 85 C9 74 23 FF 15 ? ? ? ? 48 8B 8B C8 01 00 00",
-        "linuxsteamrt64": "55 48 89 E5 53 48 89 FB 48 83 EC 08 48 8B BF C8 01 00 00 48 85 FF 74 3C E8 ? ? ? ? 48 8B BB C8 01 00 00"
+        "linuxsteamrt64": "55 48 89 E5 53 48 89 FB 48 83 EC 08 48 8B BF C8 01 00 00 48 85 FF 74 3C E8 ? ? ? ? 48 8B BB C8 01 00 00 48 85 FF 74 2B 48 8B 07 48 8D 15 ? ? ? ? 48 8B 40 18 48 39 D0 75 24 F0 83 6F 08 01 75 06 48 8B 07 FF 50 08 48 C7 83 C8 01 00 00 00 00 00 00 48 8B 5D F8 C9 C3 66 0F 1F 44 00 00 FF D0 EB E5 ? ? ? ? ? ? ? ? ? ? ? ? 55 48 8D 05 ? ? ? ? 48 89 E5"
       },
       "CBasePlayerController::SetPawn": {
         "library": "server",
