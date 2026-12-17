@@ -64,7 +64,7 @@ def cmake_definition(name, path):
     return f"-D{name}={Path(path)}"
 
 
-def configure_native(source, generated_sdk_include, build, image=None, *, protobuf_library):
+def configure_native(source, generated_sdk_include, build, image=None, *, protobuf_library, tier0_library=None):
     generator, common = sdk.cmake_platform_arguments()
     options = [
         "-DFUNROUNDS_NATIVE_BUILD_TESTS=ON",
@@ -74,6 +74,8 @@ def configure_native(source, generated_sdk_include, build, image=None, *, protob
         cmake_definition("FUNROUNDS_S2SDK_GENERATED_INCLUDE_DIR", generated_sdk_include),
         cmake_definition("FUNROUNDS_PROTOBUF_LIBRARY", protobuf_library),
     ]
+    if tier0_library is not None:
+        options.append(cmake_definition("FUNROUNDS_TIER0_IMPORT_LIBRARY", tier0_library))
     native_source = ROOT
     sdk.checked_build(["cmake", "-S", native_source, "-B", build, *generator, *common, *options], image=image)
     selection = ("-L", "^nativebase$")
@@ -165,7 +167,9 @@ def main():
 
     protobuf_dir = build / "external/sourcesdk/thirdparty/protobuf"
     library = protobuf_dir / ("libprotobuf.a" if target == "linux-x64" else "Release/libprotobuf.lib")
-    native_tests = configure_native(source, generated_sdk_include, native_build, image=image, protobuf_library=library)
+    tier0_library = build / "tier0-named/tier0-named.lib" if target == "windows-x64" else None
+    native_tests = configure_native(source, generated_sdk_include, native_build, image=image,
+                                    protobuf_library=library, tier0_library=tier0_library)
 
     binary_path = sdk.find_binary(build, target)
     sdk_name = binary_path.name

@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import struct
 import subprocess
 import sys
 
@@ -280,6 +281,176 @@ def windows_cmake_generator():
     return visual_studio_generator(version, capabilities)
 
 
+def _parse_pe64_sections(pe):
+    if len(pe) < 64 or pe[:2] != b"MZ":
+        return None
+    pe_offset, = struct.unpack_from("<I", pe, 0x3C)
+    if pe_offset + 24 > len(pe) or pe[pe_offset:pe_offset + 4] != b"PE\0\0":
+        return None
+    section_count, = struct.unpack_from("<H", pe, pe_offset + 6)
+    optional_size, = struct.unpack_from("<H", pe, pe_offset + 20)
+    if optional_size < 128 or pe_offset + 24 + optional_size > len(pe):
+        return None
+    magic, = struct.unpack_from("<H", pe, pe_offset + 24)
+    if magic != 0x20B:
+        return None
+    section_offset = pe_offset + 24 + optional_size
+    if section_offset + 40 * section_count > len(pe):
+        return None
+    sections = []
+    for index in range(section_count):
+        offset = section_offset + 40 * index
+        virtual_size, virtual_addr, raw_size, raw_addr = struct.unpack_from("<IIII", pe, offset + 8)
+        flags, = struct.unpack_from("<I", pe, offset + 36)
+        sections.append((virtual_addr, max(virtual_size, raw_size), raw_addr, flags))
+    return pe_offset, sections
+
+
+def _rva_to_offset(sections, rva):
+    for virtual_addr, size, raw_addr, _ in sections:
+        if virtual_addr <= rva < virtual_addr + size:
+            return raw_addr + (rva - virtual_addr)
+    raise ValueError(f"PE RVA 0x{rva:x} is outside all sections")
+
+
+def parse_pe_named_exports(dll_path):
+    """Extract named PE32+ exports and classify each as code or data by section flags."""
+    pe = Path(dll_path).read_bytes()
+    parsed = _parse_pe64_sections(pe)
+    if parsed is None:
+        raise ValueError(f"Not a valid PE32+ binary: {dll_path}")
+    pe_offset, sections = parsed
+    export_rva, _ = struct.unpack_from("<II", pe, pe_offset + 24 + 112)
+    if not export_rva:
+        raise ValueError(f"PE binary has no export directory: {dll_path}")
+    export_off = _rva_to_offset(sections, export_rva)
+    _, name_count = struct.unpack_from("<II", pe, export_off + 20)
+    funcs_rva, names_rva, ordinals_rva = struct.unpack_from("<III", pe, export_off + 28)
+    funcs_off = _rva_to_offset(sections, funcs_rva)
+    names_off = _rva_to_offset(sections, names_rva)
+    ordinals_off = _rva_to_offset(sections, ordinals_rva)
+    exports = {}
+    for index in range(name_count):
+        name_rva, = struct.unpack_from("<I", pe, names_off + 4 * index)
+        ordinal_index, = struct.unpack_from("<H", pe, ordinals_off + 2 * index)
+        func_rva, = struct.unpack_from("<I", pe, funcs_off + 4 * ordinal_index)
+        start = _rva_to_offset(sections, name_rva)
+        end = pe.index(b"\0", start)
+        name = pe[start:end].decode("ascii")
+        executable = any(
+            va <= func_rva < va + sz and (flags & 0x20000000)
+            for va, sz, _, flags in sections
+        )
+        exports[name] = "code" if executable else "data"
+    return exports
+
+
+def find_windows_pe_ordinal_imports(binary_path, dll_name="tier0.dll"):
+    """Return any by-ordinal import numbers from dll_name in a PE32+ binary."""
+    pe = Path(binary_path).read_bytes()
+    parsed = _parse_pe64_sections(pe)
+    if parsed is None:
+        return []
+    pe_offset, sections = parsed
+    import_rva, _ = struct.unpack_from("<II", pe, pe_offset + 24 + 120)
+    if not import_rva:
+        return []
+    desc_off = _rva_to_offset(sections, import_rva)
+    target = dll_name.lower()
+    ordinals = []
+    while desc_off + 20 <= len(pe):
+        orig_first, _, _, name_rva, first = struct.unpack_from("<IIIII", pe, desc_off)
+        desc_off += 20
+        if orig_first == 0 and name_rva == 0 and first == 0:
+            break
+        start = _rva_to_offset(sections, name_rva)
+        end = pe.index(b"\0", start)
+        if pe[start:end].decode("ascii", errors="replace").lower() != target:
+            continue
+        thunk_rva = orig_first or first
+        if not thunk_rva:
+            continue
+        thunk_off = _rva_to_offset(sections, thunk_rva)
+        while thunk_off + 8 <= len(pe):
+            thunk, = struct.unpack_from("<Q", pe, thunk_off)
+            thunk_off += 8
+            if thunk == 0:
+                break
+            if thunk & (1 << 63):
+                ordinals.append(thunk & 0xFFFF)
+    return ordinals
+
+
+def assert_no_ordinal_tier0_imports(binary_path):
+    ordinals = find_windows_pe_ordinal_imports(binary_path, "tier0.dll")
+    if ordinals:
+        sample = ", ".join(str(value) for value in ordinals[:8])
+        raise ValueError(
+            f"Windows binary imports tier0.dll by ordinal ({len(ordinals)} entries, e.g. {sample}): {binary_path}"
+        )
+
+
+def find_msvc_lib_tool():
+    found = shutil.which("lib.exe")
+    if found:
+        return Path(found)
+    installer = Path(os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)"))
+    vswhere = installer / "Microsoft Visual Studio/Installer/vswhere.exe"
+    if not vswhere.is_file():
+        raise RuntimeError(f"Cannot locate MSVC lib.exe without vswhere: {vswhere}")
+    install_root = checked([
+        vswhere, "-latest", "-products", "*",
+        "-requires", "Microsoft.VisualStudio.Component.VC.Tools.x86.x64",
+        "-property", "installationPath",
+    ], capture=True).stdout.strip()
+    if not install_root:
+        raise RuntimeError("Visual Studio installation with VC x64 tools not found")
+    candidates = sorted(
+        Path(install_root).glob("VC/Tools/MSVC/*/bin/Hostx64/x64/lib.exe"),
+        key=lambda path: tuple(int(part) if part.isdigit() else 0 for part in path.parents[3].name.split(".")),
+        reverse=True,
+    )
+    if not candidates:
+        raise RuntimeError(f"MSVC Hostx64/x64 lib.exe not found under {install_root}")
+    return candidates[0]
+
+
+def build_named_tier0_implib(source, output_dir):
+    """Build a name-based tier0.lib from SourceSDK's win64 tier0.dll so CS2 ordinal shifts cannot break loading."""
+    tier0_dll = Path(source) / SOURCESDK_PATH / "lib/win64/tier0.dll"
+    if not tier0_dll.is_file():
+        raise FileNotFoundError(f"SourceSDK win64 tier0.dll not found: {tier0_dll}")
+    exports = parse_pe_named_exports(tier0_dll)
+    if not exports or exports.get("g_pMemAlloc") != "data":
+        raise RuntimeError(f"Unexpected tier0.dll export table metadata in {tier0_dll}")
+    out_dir = Path(output_dir).resolve()
+    out_dir.mkdir(parents=True, exist_ok=True)
+    def_path = out_dir / "tier0-named.def"
+    lib_path = out_dir / "tier0-named.lib"
+    override_path = out_dir / "tier0-named-override.cmake"
+    def_lines = ["LIBRARY tier0.dll\n", "EXPORTS\n"]
+    def_lines.extend(
+        f'    {name}{" DATA" if kind != "code" else ""}\n'
+        for name, kind in sorted(exports.items())
+    )
+    def_path.write_text("".join(def_lines), encoding="ascii")
+    checked([find_msvc_lib_tool(), "/nologo", "/machine:x64", f"/def:{def_path}", f"/out:{lib_path}"])
+    if not lib_path.is_file():
+        raise FileNotFoundError(f"lib.exe did not produce {lib_path}")
+    override_path.write_text(
+        "function(_imomoe_override_tier0_implib)\n"
+        "    if(NOT TARGET tier0)\n"
+        '        message(FATAL_ERROR "Expected sourcesdk tier0 target when overriding IMPORTED_IMPLIB")\n'
+        "    endif()\n"
+        f'    set_target_properties(tier0 PROPERTIES IMPORTED_IMPLIB "{lib_path.as_posix()}")\n'
+        f'    message(STATUS "Overriding sourcesdk tier0 IMPORTED_IMPLIB: {lib_path.as_posix()}")\n'
+        "endfunction()\n"
+        "cmake_language(DEFER CALL _imomoe_override_tier0_implib)\n",
+        encoding="utf-8",
+    )
+    return lib_path, override_path
+
+
 def verify_source(spec, source):
     origin = checked(git_command("-C", source, "remote", "get-url", "origin"), capture=True).stdout.strip()
     if origin != spec["repository"]:
@@ -384,10 +555,16 @@ def configure(source, build, repository, image=None):
         "-DSOURCESDK_GAME_TARGET=cs2",
         "-Dprotobuf_WITH_ZLIB=OFF",
     ]
+    named_tier0 = None
+    if sys.platform == "win32" and image is None and Path(source).is_dir():
+        named_tier0, override = build_named_tier0_implib(source, Path(build) / "tier0-named")
+        options.append(f"-DCMAKE_PROJECT_sourcesdk_INCLUDE={override}")
     if tests:
         options.append("-DSOURCESDK_ENABLE_TESTS=ON")
     checked_build(["cmake", "-S", source, "-B", build, *generator, *common, *options], image=image)
     build_targets(build, ("plugify-plugin-s2sdk", *tests), image)
+    if named_tier0 is not None:
+        assert_no_ordinal_tier0_imports(find_binary(Path(build), "windows-x64"))
     if tests:
         run_ctest(build, ("-R", "^(" + "|".join(tests) + ")$"), tests, "SDK", image)
     return tests

@@ -3,6 +3,7 @@
 
 import importlib.util
 import json
+import struct
 import sys
 import tempfile
 import unittest
@@ -120,3 +121,34 @@ class PackageContractTests(unittest.TestCase):
                     ctest.assert_called_once_with("out", selection, tests, "SDK", None)
                 else:
                     ctest.assert_not_called()
+
+    def test_pe64_tier0_import_validator_rejects_ordinal_and_accepts_named(self):
+        def make_pe(thunk_value):
+            pe = bytearray(0x400)
+            pe[0:2] = b"MZ"
+            struct.pack_into("<I", pe, 0x3C, 0x80)
+            pe[0x80:0x84] = b"PE\0\0"
+            struct.pack_into("<H", pe, 0x86, 1)  # 1 section
+            struct.pack_into("<H", pe, 0x94, 0xF0)  # optional header size
+            struct.pack_into("<H", pe, 0x98, 0x20B)  # PE32+
+            struct.pack_into("<II", pe, 0x98 + 120, 0x1000, 0x40)  # import dir RVA
+            sec = 0x98 + 0xF0
+            struct.pack_into("<IIII", pe, sec + 8, 0x200, 0x1000, 0x200, 0x200)
+            struct.pack_into("<I", pe, sec + 36, 0x40000040)
+            # Import descriptor at file 0x200 (RVA 0x1000), name at 0x1040, thunk at 0x1050
+            struct.pack_into("<IIIII", pe, 0x200, 0x1050, 0, 0, 0x1040, 0x1050)
+            pe[0x240:0x24A] = b"tier0.dll\0"
+            struct.pack_into("<Q", pe, 0x250, thunk_value)
+            pe[0x262:0x26D] = b"g_pMemAlloc"
+            return bytes(pe)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            ordinal_dll = Path(tmp) / "ordinal.dll"
+            named_dll = Path(tmp) / "named.dll"
+            ordinal_dll.write_bytes(make_pe((1 << 63) | 42))
+            named_dll.write_bytes(make_pe(0x1060))
+            self.assertEqual(sdk.find_windows_pe_ordinal_imports(ordinal_dll), [42])
+            self.assertEqual(sdk.find_windows_pe_ordinal_imports(named_dll), [])
+            sdk.assert_no_ordinal_tier0_imports(named_dll)
+            with self.assertRaisesRegex(ValueError, "by ordinal"):
+                sdk.assert_no_ordinal_tier0_imports(ordinal_dll)

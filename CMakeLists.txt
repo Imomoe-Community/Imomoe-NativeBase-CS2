@@ -67,6 +67,27 @@ elseif(TARGET libprotobuf)
 endif()
 
 # Reuse the exact SourceSDK header and compile-definition contract selected by S2SDK.
+if(WIN32 AND DEFINED FUNROUNDS_TIER0_IMPORT_LIBRARY AND NOT "${FUNROUNDS_TIER0_IMPORT_LIBRARY}" STREQUAL "")
+    if(NOT EXISTS "${FUNROUNDS_TIER0_IMPORT_LIBRARY}" OR IS_DIRECTORY "${FUNROUNDS_TIER0_IMPORT_LIBRARY}")
+        message(FATAL_ERROR "FUNROUNDS_TIER0_IMPORT_LIBRARY must name an existing import library: ${FUNROUNDS_TIER0_IMPORT_LIBRARY}")
+    endif()
+    if(TARGET sourcesdk)
+        message(FATAL_ERROR "FUNROUNDS_TIER0_IMPORT_LIBRARY must be applied before the sourcesdk target is configured")
+    endif()
+    file(TO_CMAKE_PATH "${FUNROUNDS_TIER0_IMPORT_LIBRARY}" _imomoe_tier0_implib)
+    set(_imomoe_tier0_override "${CMAKE_CURRENT_BINARY_DIR}/imomoe_tier0_override.cmake")
+    file(WRITE "${_imomoe_tier0_override}"
+        "function(_imomoe_override_tier0_implib)\n"
+        "    if(NOT TARGET tier0)\n"
+        "        message(FATAL_ERROR \"Expected sourcesdk tier0 target when overriding IMPORTED_IMPLIB\")\n"
+        "    endif()\n"
+        "    set_target_properties(tier0 PROPERTIES IMPORTED_IMPLIB \"${_imomoe_tier0_implib}\")\n"
+        "    message(STATUS \"Overriding sourcesdk tier0 IMPORTED_IMPLIB: ${_imomoe_tier0_implib}\")\n"
+        "endfunction()\n"
+        "cmake_language(DEFER CALL _imomoe_override_tier0_implib)\n"
+    )
+    set(CMAKE_PROJECT_sourcesdk_INCLUDE "${_imomoe_tier0_override}")
+endif()
 if(NOT TARGET sourcesdk)
     set(SOURCESDK_GAME_TARGET "cs2" CACHE STRING "SourceSDK header target" FORCE)
     if(DEFINED FUNROUNDS_PROTOBUF_LIBRARY OR TARGET libprotobuf)

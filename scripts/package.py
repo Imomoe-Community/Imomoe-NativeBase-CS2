@@ -8,6 +8,8 @@ import re
 from pathlib import Path
 from zipfile import ZipFile, ZIP_DEFLATED
 
+import sdk_build as sdk
+
 ROOT = Path(__file__).resolve().parents[1]
 ENVS = "game/csgo/addons/plugify/envs"
 
@@ -17,6 +19,8 @@ def validate_binary(path, platform):
     with path.open("rb") as stream:
         if stream.read(len(magic)) != magic:
             raise ValueError(f"Wrong binary platform: {path}; expected {platform}")
+    if platform == "windows-x64":
+        sdk.assert_no_ordinal_tier0_imports(path)
 
 
 def validate_native_manifest(manifest, package_version, sdk_version):
