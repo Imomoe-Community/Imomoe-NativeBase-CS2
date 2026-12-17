@@ -5,10 +5,13 @@
 
 #include <cstdint>
 #include <cstring>
+#include <string>
+#include <string_view>
 #include <thread>
 #include <cstrike15/usercmd.h>
 #include <engine/igameeventsystem.h>
 #include <entity2/entityinstance.h>
+#include <networksystem/inetworkmessages.h>
 #include <networksystem/inetworkserializer.h>
 #include <networkvar.h>
 #include <plugin_export.h>
@@ -30,12 +33,14 @@ using PostEventAbstractFn = void (IGameEventSystem::*)(
     CSplitScreenSlot, bool, int, const uint64*,
     INetworkMessageInternal*, const CNetMessage*, unsigned long, NetChannelBufType_t);
 constexpr auto kRunCommand = SignatureKey{"FunRounds::RunPlayerCommand"};
+constexpr std::string_view kFireBulletsMessageName = "CMsgTEFireBullets";
 
 void* entry{};
 polyhook::HookHandle hook{};
 AttackPolicies attackPolicies;
 WeaponCommand weaponCommand{};
 IGameEventSystem* g_gameEventSystem{};
+std::int32_t g_fireBulletsMessageId{-1};
 bool g_assistPostAttached{};
 bool g_fireBulletsHookAttached{};
 std::thread::id gameThread{};
@@ -77,8 +82,29 @@ polyhook::HookHandle ResolvePostEventHook() {
     return polyhook::FindVirtual2(g_gameEventSystem, reinterpret_cast<void*&>(postEvent));
 }
 
+std::int32_t ResolveFireBulletsMessageId() noexcept {
+    if (g_fireBulletsMessageId > 0) return g_fireBulletsMessageId;
+    if (!EnsureEngine() || !__s2sdk_QueryInterface) return -1;
+    try {
+        auto* const messages = static_cast<INetworkMessages*>(
+            s2sdk::QueryInterface("networksystem", NETWORKMESSAGES_INTERFACE_VERSION));
+        if (!messages) return -1;
+        std::string query(kFireBulletsMessageName);
+        query.append(" [");
+        auto* const serializer = messages->FindNetworkMessagePartial(query.c_str());
+        if (!serializer || serializer->m_MessageId <= 0) return -1;
+        const char* const registered = serializer->m_szName.Get();
+        if (!registered || !std::string_view(registered).starts_with(query)) return -1;
+        g_fireBulletsMessageId = serializer->m_MessageId;
+        return g_fireBulletsMessageId;
+    } catch (...) {
+        return -1;
+    }
+}
+
 bool ResolveCommandAssistSupport() {
-    return Resolve() != nullptr && EnsurePawnControllerSchema() && ResolvePostEventHook() != nullptr;
+    return Resolve() != nullptr && EnsurePawnControllerSchema() && ResolvePostEventHook() != nullptr &&
+           ResolveFireBulletsMessageId() > 0;
 }
 
 std::int32_t ResolveControllerSlotFromPawn(const void* pawn) noexcept {
@@ -145,9 +171,10 @@ Result RestoreSynthesizedFireBullets(polyhook::HookHandle, polyhook::ParametersH
     const auto shooterSlot = g_synthesizedAttackScope.ActiveSlot();
     if (shooterSlot < 0 || !params || gameThread != std::this_thread::get_id()) return Result::Ignored;
     try {
+        if (g_fireBulletsMessageId <= 0) return Result::Ignored;
         auto* message = polyhook::GetArgument<INetworkMessageInternal*>(params, 5);
         const auto* info = message ? message->GetNetMessageInfo() : nullptr;
-        if (!info || info->m_MessageId != kGeFireBulletsMessageId) return Result::Ignored;
+        if (!info || info->m_MessageId != g_fireBulletsMessageId) return Result::Ignored;
         auto* clients = polyhook::GetArgument<std::uint64_t*>(params, 4);
         if (!clients) return Result::Ignored;
         auto clientCount = polyhook::GetArgument<std::int32_t>(params, 3);
@@ -245,6 +272,7 @@ bool DetachAssistAudioHooks(bool detachFireBullets, bool detachCommandPost) {
     }
     if (!g_fireBulletsHookAttached && !g_assistPostAttached) {
         g_gameEventSystem = nullptr;
+        g_fireBulletsMessageId = -1;
     }
     return eventClean && postClean;
 }

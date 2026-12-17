@@ -8,9 +8,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
-## [0.9.3] - 2026-12-14
+## [0.9.3] - 2026-12-17
 
 - **玩家阵营 / Player factions:** 新增 `HasPlayerFactionRelationSupport`、`SetPlayerFactionTable` 和 `ClearPlayerFactionTable`。按完整 Pawn 句柄覆盖敌友关系，无需更改原生队伍或友伤设置。 / Override combat and BOT relations by full pawn handle without changing teams or friendly-fire settings. Unassigned pairs and self-damage retain native rules.
+- **CS2 `2000955` 双端适配与 Win64 按名链接 `tier0.dll` / CS2 `2000955` Win64/Linux gamedata & named `tier0.dll` linking:** 更新 Windows x64 与 Linux x64 的 CS2 `2000955` Gamedata 特征码并对可唯一匹配的 `rel32`/RIP 偏移脱敏；Windows 构建与打包链路改为离线解析 `tier0.dll` 导出表并生成全按名导入库（`tier0-named.lib`，强制零 ordinal 导入校验），避免游戏更新重排导出序号导致加载崩溃。 / Updated Win64 and Linux x64 signatures for CS2 `2000955`, wildcarded rel32/RIP displacements where unique, and switched Windows builds and packaging to an offline by-name `tier0-named.lib` import library with zero-ordinal PE validation.
+- **动态网络消息号与清理 / Dynamic net message lookup & cleanup:** 将 `target_attack.cpp` 中硬编码的 `CMsgTEFireBullets` 消息号改为通过 `INetworkMessages` 按原型名动态解析，并移除已退役的 `tests/*_minimal` 历史诊断探针。 / Replaced the hardcoded `CMsgTEFireBullets` message ID in `target_attack.cpp` with dynamic `INetworkMessages` lookup and retired the obsolete `tests/*_minimal` diagnostic probes.
 
 ## [0.9.2] - 2026-12-13
 

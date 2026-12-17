@@ -26,6 +26,83 @@ bool commandDetoured{};
 int eventLookups{};
 Callback rejectAdd{};
 
+struct FakeFireBulletsSerializer {
+    alignas(INetworkSerializerPB) std::byte storage[sizeof(INetworkSerializerPB)]{};
+    const char* name{"CMsgTEFireBullets [452]"};
+    std::int32_t id{452};
+
+    INetworkSerializerPB* Get() noexcept {
+        static_assert(sizeof(CUtlString) == sizeof(const char*));
+        std::memset(storage, 0, sizeof(storage));
+        std::memcpy(storage + offsetof(NetMessageInfo_t, m_szName), &name, sizeof(name));
+        std::memcpy(storage + offsetof(NetMessageInfo_t, m_MessageId), &id, sizeof(id));
+        return reinterpret_cast<INetworkSerializerPB*>(storage);
+    }
+} fakeFireBulletsSerializer;
+
+struct FakeNetworkMessages final : INetworkMessages {
+    bool allowFireBullets{true};
+    void RegisterNetworkCategory(NetworkCategoryId, const char*) override {}
+    void AssociateNetMessageWithChannelCategoryAbstract(INetworkSerializerPB*, NetworkCategoryId, bool) override {}
+    bool SerializeAbstract(bf_write&, const CNetMessage*) override { return false; }
+    bool UnserializeMessageInternal(bf_read&, CNetMessage*, int, CUtlString*) override { return false; }
+    bool SerializeMessageInternal(bf_write&, const CNetMessage*) override { return false; }
+    CNetMessage* UnserializeFromStream(bf_read&, int, CUtlString&) override { return nullptr; }
+    void* RegisterNetworkFieldSerializer(const char*, NetworkSerializationMode_t, NetworkableDataType_t, int,
+                                         NetworkFieldSerializeCB, NetworkFieldUnserializeCB, NetworkFieldInfoCB,
+                                         NetworkFieldMetaInfoCB, NetworkableDataCB, NetworkFieldSerializerNameCB,
+                                         NetworkFieldSerializeCB, NetworkFieldUnserializeCB) override {
+        return nullptr;
+    }
+    void* RegisterNetworkArrayFieldSerializer(const char*, NetworkSerializationMode_t,
+                                              NetworkFieldSerializeBufferCB, NetworkFieldUnserializeBufferCB,
+                                              NetworkFieldInfoCB, NetworkFieldMetaInfoCB,
+                                              NetworkFieldSerializeBufferCB, NetworkFieldUnserializeBufferCB) override {
+        return nullptr;
+    }
+    NetMessageInfo_t* GetNetMessageInfo(INetworkSerializerPB* msg) override { return msg; }
+    INetworkSerializerPB* FindNetworkMessage(const char*) override { return nullptr; }
+    INetworkSerializerPB* FindNetworkMessagePartial(const char* partial) override {
+        if (allowFireBullets && partial && std::string_view(partial) == "CMsgTEFireBullets [") {
+            return fakeFireBulletsSerializer.Get();
+        }
+        return nullptr;
+    }
+    NetworkGroupId FindNetworkGroup(const char*, bool) override { return 0; }
+    int GetNetworkGroupCount() override { return 0; }
+    const char* GetNetworkGroupName(NetworkGroupId) override { return ""; }
+    Color GetNetworkGroupColor(NetworkGroupId) override { return Color{}; }
+    void AssociateNetMessageGroupIdWithChannelCategory(NetworkCategoryId, const char*) override {}
+    void SetNetworkSerializationContextData(const char*, NetworkSerializationMode_t, NetworkContextData_t*) override {}
+    NetworkContextDataId FindNetworkSerializationContextDataId(const char*) override { return 0; }
+    NetworkContextData_t* GetNetworkSerializationContextData(NetworkContextDataId, NetworkSerializationMode_t) override { return nullptr; }
+    void SetNetworkChangeTagCallback(const CUtlAbstractDelegate&) override {}
+    INetworkSerializerPB* FindOrCreateNetMessage(NetworkMessageId, NetMessageAllocateFn_t, int, NetChannelBufType_t, bool, bool) override {
+        return nullptr;
+    }
+    void RegisterNetworkFieldChangeCallbackInternal(const char*, uint64, NetworkFieldChangedDelegateType_t,
+                                                    CUtlAbstractDelegate, NetworkFieldChangeCallbackPerformType_t, int) override {}
+    void AllowAdditionalMessageRegistration(bool) override {}
+    bool IsAdditionalMessageRegistrationAllowed() override { return false; }
+    int GetFieldChangeCallbackOrderCount() override { return 0; }
+    void GetFieldChangeCallbackPriorities(int, int*) override {}
+    void RegisterFieldChangeCallbackPriority(int) override {}
+    INetworkSerializerPB* FindNetworkMessageById(NetworkMessageId) override { return nullptr; }
+    void SetIsForServer(bool) override {}
+    bool GetIsForServer() override { return true; }
+    void RegisterSchemaTypeOverride(const char*, const char*) override {}
+    int ComputeOrderForPriority(int) override { return 0; }
+    LoggingChannelID_t GetLoggingChannel() override { return 0; }
+    void SetCoordEncodingParams(const void*) override {}
+    const void* GetCoordEncodingParams() override { return nullptr; }
+    ~FakeNetworkMessages() override = default;
+} fakeNetworkMessages;
+} // namespace
+
+INetworkMessages::~INetworkMessages() = default;
+
+namespace {
+
 void Check(bool value, const char* message) {
     if (!value) { std::cerr << message << '\n'; std::exit(1); }
 }
@@ -80,7 +157,18 @@ int main() {
     __polyhook_GetArgumentPointer = [](void*, std::uint64_t) -> void* { return nullptr; };
     __polyhook_GetArgumentInt32 = [](void*, std::uint64_t) { return 0; };
     __polyhook_SetArgumentInt32 = [](void*, std::uint64_t, std::int32_t) {};
-    __s2sdk_QueryInterface = [](const plg::string&, const plg::string&) -> void* { return &postEvent; };
+    __s2sdk_QueryInterface = [](const plg::string& module, const plg::string& iface) -> void* {
+        if (module == "networksystem" && iface == NETWORKMESSAGES_INTERFACE_VERSION) {
+            return &fakeNetworkMessages;
+        }
+        return &postEvent;
+    };
+
+    fakeNetworkMessages.allowFireBullets = false;
+    Check(!HasCommandAssistSupport() && !SetCommandAssistCallback(true, First),
+          "command assist should fail closed when CMsgTEFireBullets cannot be resolved");
+    fakeNetworkMessages.allowFireBullets = true;
+    Check(HasCommandAssistSupport(), "command assist support failed after restoring CMsgTEFireBullets");
 
     Check(SetCommandAssistCallback(true, First), "initial command assist registration failed");
     const int incumbentEventLookups = eventLookups;

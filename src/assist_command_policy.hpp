@@ -20,7 +20,6 @@ inline constexpr std::uint64_t kAssistDuckBit = 1ULL << 2;
 inline constexpr std::uint64_t kAssistPrimaryBit = 1ULL << 0;
 inline constexpr std::uint64_t kAssistSecondaryBit = 1ULL << 11;
 inline constexpr std::uint64_t kAssistAllowedButtons = kAssistPrimaryBit | kAssistDuckBit | kAssistSecondaryBit;
-inline constexpr std::int32_t kGeFireBulletsMessageId = 452;
 
 template <typename BaseCommand>
 std::array<float, 2> ReadAssistAngles(const BaseCommand& base) {

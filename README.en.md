@@ -18,7 +18,7 @@
 
 ### Overview
 
-`imomoe_native_base` 0.7.0 is the shared native C++23 [Plugify](https://github.com/untrustedmodders/plugify) provider used by FunRounds and Imomoe Admin. It owns the existing engine hooks and gamedata ([imomoe-native-base.jsonc](gamedata/imomoe-native-base.jsonc)). FunRounds keeps its gameplay and configuration in Rust; Imomoe Admin can call `GetClientUserID(slot)` without FunRounds. The return value is the current engine userid, or `-1` for an invalid or disconnected slot.
+`imomoe_native_base` 0.9.3 is the shared native C++23 [Plugify](https://github.com/untrustedmodders/plugify) provider used by FunRounds and Imomoe Admin. It owns the existing engine hooks and gamedata ([imomoe-native-base.jsonc](gamedata/imomoe-native-base.jsonc)). FunRounds keeps its gameplay and configuration in Rust; Imomoe Admin can call `GetClientUserID(slot)` without FunRounds. The return value is the current engine userid, or `-1` for an invalid or disconnected slot.
 
 ---
 
@@ -30,10 +30,11 @@
 | :--- | :--- |
 | `Clients` | `GetClientUserID` resolves engine user IDs; `SnapPlayerViewAngles` updates view angles for one complete pawn handle; `ForceRespawnClient` performs a full engine respawn by slot. |
 | `PlayerFaction` | Check `HasPlayerFactionRelationSupport`, then call `SetPlayerFactionTable(pawnHandles, factions)` on the game thread. Each call replaces the table. Two unassigned pawns use native rules; otherwise matching positive IDs are allies and different IDs are enemies. Refresh handles after respawn. `ClearPlayerFactionTable` or map end restores native relations. |
-| `Damage`, `Entities` | Player and non-player `TakeDamage` hooks, direct knife/firearm hitbox and source-bearing inspection, `TakeEntityDamageWithWeapon`, `Touch` pre-hooks, and collision group reset. |
-| `RoundScore`, `C4Access`, `MolotovRain`, `Grenades`, `ReloadSync`, `WorldItems`, `RandomSpawn`, `Afterburn`, `Suicide`, `Healthshot`, `TeamFlash` | Native team round completion, C4 plant/defuse gating, native HE/smoke/Molotov projectile creation, rain self-damage filtering, grenade detonation state/holds/duds, reload sync & full-magazine reload, ownerless world items, random deathmatch spawns, player ignition, suicide pickup gating, healthshot caps, and team-flash judging veto. |
-| `Weapons` | Register `SetNativeWeaponCommandCallback` and issue `FireNativeWeaponShot` within that pawn's command callback. It fires one native hitscan shot along the pawn's aim using the selected stock firearm profile without equipping the temporary source. |
-| `GhostVisibility`, `GhostRadar`, `PoseGraph`, `PoseMove`, `PlayerFreeze`, `AirMove`, `GroundReverse`, `WallHang`, `ThirdPerson`, `BigHead`, `ChickenEating`, `ChickenFollow`, `TargetAttack`, `Chrono`, `RecoilImpulse` | BOT visibility/radar/footstep filtering, AnimGraph2 pose graph actions, movement freeze/auto-jump/airmove/ground-reverse/hull tracing, third-person camera eye targets, big-head scaling, chicken use/follow gating, and weapon attack/recoil hooks. |
+| `Damage`, `Entities`, `ProjectileTrace` | Player and non-player `TakeDamage` hooks, direct knife/firearm hitbox and source-bearing inspection, `TakeEntityDamageWithWeapon`, `TraceProjectileHeadHit` ray traces, `Touch` pre-hooks, and collision group reset. |
+| `RoundScore`, `C4Access`, `MolotovRain`, `Grenades`, `ReloadSync`, `WorldItems`, `RandomSpawn`, `Afterburn`, `Suicide`, `Healthshot`, `TeamFlash` | Native team round completion, C4 plant/defuse gating, native grenade projectile creation, rain self-damage filtering, grenade detonation state/holds/duds, reload sync & full-magazine reload, ownerless world items, random deathmatch spawns, player ignition, suicide & item-aware pickup gating (`HookPlayerCanAcquireItem`), healthshot caps, and team-flash judging veto. |
+| `Weapons`, `WeaponVData`, `WeaponNoSpread` | Fires stock hitscan shots inside the pawn's `SetNativeWeaponCommandCallback`, applies scoped per-shot firearm/Zeus VData overrides (`m_nNumBullets` 1–16, damage, penetration, range) via `SetWeaponVDataOverrideCallback`, and overrides weapon spread per shooter via `SetPlayerWeaponNoSpread`. |
+| `SilhouetteGlow`, `CommandAssist`, `EyeTarget`, `SmokeLOS`, `Deafness`, `PlayerMovementConVar`, `GhostVisibility`, `GhostRadar`, `PoseGraph`, `PoseMove`, `PlayerFreeze`, `AirMove`, `GroundReverse`, `WallHang`, `ThirdPerson`, `BigHead`, `ChickenEating`, `ChickenFollow`, `TargetAttack`, `Chrono`, `RecoilImpulse` | Outline glow & per-viewer cross-PVS transmit filtering, command assist & eye-target/smoke LOS probes, per-player footstep/gunshot deafness (`SetPlayerDeafness`), per-player movement/bunnyhop ConVar views (`SetPlayerMovementConVars`), BOT visibility/radar/footstep filtering, AnimGraph2 poses, movement/hull/camera/big-head/chicken/recoil hooks. |
+| `CustomHud`, `CustomHudMenu`, `PrivateVolume` | Connection- and pawn-scoped private Panorama HUDs (`HudOpen`, `HudOpenConnection`, `HasHudCapture`), S2SDK `custom_hud` / `custom_hud_passive` mouse menus (in-place refresh, subtitles, timeouts, passive hints, root classes, footer toggles), and recipient-private post-processing volumes. |
 
 ---
 
@@ -56,7 +57,7 @@ Use S2SDK to manage the title, items, pagination (up to eight rows per page) and
 
 For a checkbox above the navigation buttons, call `SetCustomHudMenuToggle(menuId, label, checked, onToggle)` on the game thread before displaying each menu or submenu that needs it. The callback receives `(slot, menuId)`. To change the checkbox while open, set its new state and call `RefreshCustomHudMenu` for each open slot. An empty label or null callback clears it. The configuration is shared by displays of the same menu ID and cleared when the last display ends. Clear it or destroy the consumer-owned menu before unloading its callback.
 
-The 0.7.0 `menu.xml` template contract:
+The 0.7.2+ `menu.xml` template contract (also supporting `SetCustomHudMenuSubtitle`, `SetCustomHudMenuTimeout`, `SetCustomHudMenuPassiveHint`, and `SetCustomHudMenuRootClass`):
 
 - `MenuRoot` gets class `passive` while uncaptured; `Previous`, `Next` and `Close` are hidden.
 - `PassiveHint` uses dialog variable `passive_hint` and class `hidden`; it shows “Type !vote to vote” while uncaptured.

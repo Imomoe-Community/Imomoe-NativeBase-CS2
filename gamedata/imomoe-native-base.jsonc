@@ -50,11 +50,12 @@
         "linuxsteamrt64": "48 89 F8 F0 83 A7 D8 02 00 00 E3 F0 09 B7 D8 02 00 00 8B 8F F0 02 00 00 83 F9 FF 0F 84 ? ? ? ? 81 F9 FF 3F 00 00"
       },
       // Completes and releases the Prepare Client Updates job on the network
-      // server service, including its CheckTransmit dispatch (build 26879581).
+      // server service, including its CheckTransmit dispatch (CS2 2000955).
+      // Linux GCC emits 3 identical FinishJob clones; matching the first is equivalent.
       "CNetworkServerService::FinishSnapshotPreparation": {
         "library": "engine2",
         "win64": "40 53 48 83 EC 20 48 8B D9 48 8B 89 C8 01 00 00 48 85 C9 74 23 FF 15 ? ? ? ? 48 8B 8B C8 01 00 00",
-        "linuxsteamrt64": "55 48 89 E5 53 48 89 FB 48 83 EC 08 48 8B BF C8 01 00 00 48 85 FF 74 3C E8 03 3F EC FF 48 8B BB C8 01 00 00"
+        "linuxsteamrt64": "55 48 89 E5 53 48 89 FB 48 83 EC 08 48 8B BF C8 01 00 00 48 85 FF 74 3C E8 ? ? ? ? 48 8B BB C8 01 00 00"
       },
       "CBasePlayerController::SetPawn": {
         "library": "server",
@@ -109,15 +110,15 @@
       // Zeus PrimaryAttack calls the native shot path and schedules recharge.
       "FunRounds::TaserPrimaryAttack": {
         "library": "server",
-        "win64": "40 53 48 83 EC 40 48 8B 01 33 D2 48 8B D9 FF 90 B0 0B 00 00 45 33 C9 45 33 C0 0F 28 C8 48 8B CB E8 5B 98 FC FF 84 C0 0F",
-        "linuxsteamrt64": "55 48 8D 15 E8 B5 F4 FF 48 89 E5 41 57 41 56 41 55 41 54 53 48 89 FB 48 81 EC 68 01 00 00 48 8B 07 48 8B 80 F0 0B 00 00"
+        "win64": "40 53 48 83 EC 40 48 8B 01 33 D2 48 8B D9 FF 90 B0 0B 00 00 45 33 C9 45 33 C0 0F 28 C8 48 8B CB E8 ? ? ? ? 84 C0 0F",
+        "linuxsteamrt64": "55 48 8D 15 ? ? ? ? 48 89 E5 41 57 41 56 41 55 41 54 53 48 89 FB 48 81 EC 68 01 00 00 48 8B 07 48 8B 80 F0 0B 00 00"
       },
       // The C4-only team CMPs leave all other
       // native predicates and the separate hostage selector branch in place.
       "FunRounds::C4Factory": {
         "library": "server",
         "win64": "48 8B C4 55 57 48 8D 68 98 48 81 EC 58 01 00 00 48 89 58 08 49 8B F9 48 89 70 18 49 8B F0 4C 89 60 20",
-        "linuxsteamrt64": "55 48 8D 05 78 E4 12 01 48 89 E5 41 57 41 56 41 55 41 54 49 89 F4 53 48 81 EC 08 01 00 00 4C 8D 35 BB"
+        "linuxsteamrt64": "55 48 8D 05 ? ? ? ? 48 89 E5 41 57 41 56 41 55 41 54 49 89 F4 53 48 81 EC 08 01 00 00 4C 8D 35 ? ? ? ?"
       },
       "FunRounds::C4DefuseSelect": {
         "library": "server",
@@ -132,7 +133,7 @@
       "FunRounds::C4Plant": {
         "library": "server",
         "win64": "40 55 56 41 56 48 8D AC 24 A0 FE FF FF 48 81 EC 60 02 00 00 4C 8B F1 48 8B 0D ? ? ? ? E8",
-        "linuxsteamrt64": "55 48 89 E5 41 57 41 56 41 55 41 54 53 48 89 FB 48 81 EC 88 02 00 00 E8 74 FF 17 00 48 85 C0 0F 84 0E"
+        "linuxsteamrt64": "55 48 89 E5 41 57 41 56 41 55 41 54 53 48 89 FB 48 81 EC 88 02 00 00 E8 ? ? ? ? 48 85 C0 0F 84 0E"
       },
       "FunRounds::C4DefuseSelectTeamCompare": {
         "library": "server",
@@ -148,7 +149,7 @@
       "FunRounds::WeaponInputReloadSync": {
         "library": "server",
         "win64": "48 89 74 24 20 57 48 83 EC 20 48 8B F9 E8 ? ? ? ? 48 8B F0 48 85 C0 0F 84",
-        "linuxsteamrt64": "55 48 89 E5 41 55 41 54 53 48 89 FB 48 83 EC 08 E8 9B D8 18 00 48 85 C0 0F 84 B2 00 00 00 BE 01"
+        "linuxsteamrt64": "55 48 89 E5 41 55 41 54 53 48 89 FB 48 83 EC 08 E8 ? ? ? ? 48 85 C0 0F 84 B2 00 00 00 BE 01"
       },
       // exact capacity compares for full-magazine reload.
       // Linux reuses its admission compare during transfer; Windows inlines both paths.
@@ -165,11 +166,11 @@
       // discards its result and cannot authorize or consume a reload receipt.
       "FunRounds::ReloadFullDispatcherCall": {
         "library": "server",
-        "linuxsteamrt64": "E8 38 39 FE FF 85 C0 75 12 66 83 BB D4 11 00 00 32 74 08 48"
+        "linuxsteamrt64": "E8 ? ? ? ? 85 C0 75 12 66 83 BB D4 11 00 00 32 74 08 48"
       },
       "FunRounds::ReloadFullStartCall": {
         "library": "server",
-        "linuxsteamrt64": "E8 E8 AF FE FF 41 89 C4 85 C0 0F 84 1D 02 00 00 80 BB 80 12"
+        "linuxsteamrt64": "E8 ? ? ? ? 41 89 C4 85 C0 0F 84 1D 02 00 00 80 BB 80 12"
       },
       "FunRounds::ReloadFullTransferCall": {
         "library": "server",
@@ -216,7 +217,7 @@
       "FunRounds::MolotovProjectileFactory": {
         "library": "server",
         "win64": "48 8B C4 48 89 58 08 48 89 70 10 48 89 78 20 4C 89 40 18 55 41 54 41 55 41 56 41 57 48 8D 6C 24 90 48 81 EC 70 01 00 00 45 33 FF 0F 29 70 C8 4C 8B E1 4C 89 7D B8 48 8B 0D ? ? ? ? 48 8D 05",
-        "linuxsteamrt64": "55 48 8D 05 58 78 0A 01 48 89 E5 41 57 41 56 41 55 41 54 49 89 FC 53 48 81 EC"
+        "linuxsteamrt64": "55 48 8D 05 ? ? ? ? 48 89 E5 41 57 41 56 41 55 41 54 49 89 FC 53 48 81 EC 48 01 00 00"
       },
       // ownerless econ factory and reserve preparation reached by the native
       // multi-grenade drop path. WorldItemEconomy matches a verified E8 caller
@@ -234,7 +235,7 @@
       "FunRounds::PrimeWorldGrenadeAmmo": {
         "library": "server",
         "win64": "48 89 5C 24 08 48 89 74 24 10 48 89 7C 24 18 4C 89 64 24 20 55 41 56 41 57 48 8B EC 48 83 EC 60 45 33 E4 4C",
-        "linuxsteamrt64": "55 48 89 E5 41 57 49 89 FF 41 56 41 55 4C 8D 2D 8C FD FD FF 41 54 53 48 81 EC 88 01 00 00 48 8B 07 48 8B 80"
+        "linuxsteamrt64": "55 48 89 E5 41 57 49 89 FF 41 56 41 55 4C 8D 2D ? ? ? ? 41 54 53 48 81 EC 88 01 00 00 48 8B 07 48 8B 80"
       },
       // Native TraceShape and a verified caller. The caller loads the physics
       // receiver slot and must still call this exact helper.
@@ -291,7 +292,7 @@
       "FunRounds::AirMove": {
         "library": "server",
         "win64": "48 8B C4 55 53 56 57 41 56 48 8D 68 C8 48 81 EC 10 01 00 00 0F 29 70 C8 4C 8D 05 ? ? ? ? 0F 29 78 B8 48 8B DA 44 0F 29 40 A8 48 8B F9",
-        "linuxsteamrt64": "55 48 8D 15 F5 5E 33 FF 48 89 E5 41 57 41 56 4C 8D BD 68 FF FF FF 41 55 4C 8D B5 78 FF FF FF 41 54 49 89 FC 53 48 89 F3 48 81 EC A8 00 00 00"
+        "linuxsteamrt64": "55 48 8D 15 ? ? ? ? 48 89 E5 41 57 41 56 4C 8D BD 68 FF FF FF 41 55 4C 8D B5 78 FF FF FF 41 54 49 89 FC 53 48 89 F3 48 81 EC A8 00 00 00"
       },
       "FunRounds::AirMove::AnglesCall": {
         "library": "server",
