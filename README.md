@@ -19,7 +19,7 @@
 
 ### 项目简介 / Overview
 
-**imomoe_native_base** 0.9.3 是由 `FunRounds` 与 `Imomoe-Admin` 共用的原生 C++23 [Plugify](https://github.com/untrustedmodders/plugify) 底层插件，统一维护全部引擎 Hook、内存补丁与 Gamedata（[imomoe-native-base.jsonc](gamedata/imomoe-native-base.jsonc)）。`FunRounds` 将玩法逻辑与配置保留在 Rust；`Imomoe-Admin` 无需依赖 `FunRounds` 即可直接调用 `GetClientUserID(slot)`（返回当前引擎 userid，无效或未连接槽位返回 `-1`）。
+**imomoe_native_base** 0.9.4 是由 `FunRounds` 与 `Imomoe-Admin` 共用的原生 C++23 [Plugify](https://github.com/untrustedmodders/plugify) 底层插件，统一维护全部引擎 Hook、内存补丁与 Gamedata（[imomoe-native-base.jsonc](gamedata/imomoe-native-base.jsonc)）。`FunRounds` 将玩法逻辑与配置保留在 Rust；`Imomoe-Admin` 无需依赖 `FunRounds` 即可直接调用 `GetClientUserID(slot)`（返回当前引擎 userid，无效或未连接槽位返回 `-1`）。
 <sub><sup>**imomoe_native_base** is the shared native C++23 [Plugify](https://github.com/untrustedmodders/plugify) provider used by `FunRounds` and `Imomoe-Admin`. It owns the engine hooks and gamedata ([imomoe-native-base.jsonc](gamedata/imomoe-native-base.jsonc)). `FunRounds` keeps gameplay and configuration in Rust, while `Imomoe-Admin` can call `GetClientUserID(slot)` (returning the current engine userid, or `-1` for an invalid or disconnected slot) without `FunRounds`.</sup></sub>
 
 ---

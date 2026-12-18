@@ -18,7 +18,7 @@
 
 ### Overview
 
-`imomoe_native_base` 0.9.3 is the shared native C++23 [Plugify](https://github.com/untrustedmodders/plugify) provider used by FunRounds and Imomoe Admin. It owns the existing engine hooks and gamedata ([imomoe-native-base.jsonc](gamedata/imomoe-native-base.jsonc)). FunRounds keeps its gameplay and configuration in Rust; Imomoe Admin can call `GetClientUserID(slot)` without FunRounds. The return value is the current engine userid, or `-1` for an invalid or disconnected slot.
+`imomoe_native_base` 0.9.4 is the shared native C++23 [Plugify](https://github.com/untrustedmodders/plugify) provider used by FunRounds and Imomoe Admin. It owns the existing engine hooks and gamedata ([imomoe-native-base.jsonc](gamedata/imomoe-native-base.jsonc)). FunRounds keeps its gameplay and configuration in Rust; Imomoe Admin can call `GetClientUserID(slot)` without FunRounds. The return value is the current engine userid, or `-1` for an invalid or disconnected slot.
 
 ---
 
