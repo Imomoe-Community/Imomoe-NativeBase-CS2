@@ -86,6 +86,8 @@ public:
         return slots_[static_cast<std::size_t>(depth_ - 1)];
     }
 
+    void Reset() noexcept { depth_ = 0; }
+
     bool Empty() const noexcept { return depth_ == 0; }
 
 private:

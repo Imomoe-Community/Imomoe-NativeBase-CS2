@@ -203,4 +203,23 @@ int main() {
           __polyhook_IsCallbackRegistered(&runCommand, Phase::Post, native::DispatchWeaponCommand) &&
           postEvent.callbacks.empty(), "failed RunCommand Pre registration did not roll back both new audio hooks");
     Check(SetNativeWeaponCommandCallback(false, nullptr) && !commandDetoured, "shared detour did not release");
+
+    rejectAdd = nullptr;
+    // Simulate >8 mid-command detach/reattach cycles (e.g. bullet kill triggers round_end before Post runs).
+    for (int i = 0; i < native::SynthesizedAttackScopeStack::kCapacity + 4; ++i) {
+        Check(SetCommandAssistCallback(true, First), "re-register assist before mid-command cycle");
+        (void)native::FilterAttack(nullptr, nullptr, 0, nullptr, Phase::Pre);
+        Check(!native::g_synthesizedAttackScope.Empty(), "FilterAttack pushed synthesized scope");
+        Check(SetCommandAssistCallback(false, First), "mid-command assist detach failed");
+        Check(native::g_synthesizedAttackScope.Empty(), "mid-command assist detach leaked synthesized scope depth");
+    }
+    Check(SetCommandAssistCallback(true, First), "re-register assist after repeated mid-command detaches");
+    (void)native::FilterAttack(nullptr, nullptr, 0, nullptr, Phase::Pre);
+    native::g_synthesizedAttackScope.SetTop(4);
+    Check(native::g_synthesizedAttackScope.ActiveSlot() == 4,
+          "synthesized fire audio slot remained functional after >8 mid-command detaches");
+    (void)native::FinishAssistCommandScope(nullptr, nullptr, 0, nullptr, Phase::Post);
+    Check(native::g_synthesizedAttackScope.Empty(), "Post popped synthesized scope cleanly");
+    Check(SetCommandAssistCallback(false, First) && !commandDetoured && postEvent.callbacks.empty(),
+          "final assist cleanup failed");
 }

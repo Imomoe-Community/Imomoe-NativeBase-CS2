@@ -392,6 +392,18 @@ int main() {
         Check(stack.ActiveSlot() == 3, "popping nested frame restores outer slot");
         stack.Pop();
         Check(stack.Empty() && stack.ActiveSlot() == -1, "balanced pop returns to empty");
+
+        // Simulating >kCapacity unbalanced pushes (mid-command detaches) must recover cleanly via Reset().
+        for (int i = 0; i < SynthesizedAttackScopeStack::kCapacity + 4; ++i) {
+            stack.Push(i % 64);
+        }
+        Check(stack.ActiveSlot() == -1, "overflowed stack reports inactive slot until reset");
+        stack.Reset();
+        Check(stack.Empty() && stack.ActiveSlot() == -1, "Reset clears leaked depth");
+        stack.Push(5);
+        Check(stack.ActiveSlot() == 5, "stack records active slot again after Reset");
+        stack.Pop();
+        Check(stack.Empty(), "post-Reset pop returns to empty");
     }
 
     return 0;

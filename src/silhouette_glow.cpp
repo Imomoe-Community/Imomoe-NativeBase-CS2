@@ -16,6 +16,7 @@
 #include <entity2/entityclass.h>
 #include <entity2/entityidentity.h>
 #include <entity2/entityinstance.h>
+#include <entitytypes.h>
 #include <iserver.h>
 #include <iservernetworkable.h>
 #include <network_connection.pb.h>
@@ -166,8 +167,10 @@ ResultType FilterTransmit(polyhook::HookHandle, polyhook::ParametersHandle param
             if (entIndex < 0 || entIndex >= MAX_EDICTS) {
                 continue;
             }
+            const bool deleting = entity->m_pEntity && (entity->m_pEntity->m_flags & EF_MARKED_FOR_DELETE) != 0;
             const bool hasServerClass =
-                entity->m_pEntity && entity->m_pEntity->m_pClass && entity->m_pEntity->m_pClass->m_pServerClass != nullptr;
+                !deleting && entity->m_pEntity && entity->m_pEntity->m_pClass &&
+                entity->m_pEntity->m_pClass->m_pServerClass != nullptr;
             const bool canForceCrossPvs =
                 hasServerClass && unionTransmitEdicts != nullptr &&
                 silhouette_glow::CanForceCrossPvsEntity(
@@ -179,7 +182,7 @@ ResultType FilterTransmit(polyhook::HookHandle, polyhook::ParametersHandle param
                     continue;
                 }
                 const int slot = info->m_nPlayerSlot.Get();
-                switch (EvaluateViewerTransmit(rule, slot)) {
+                switch (deleting ? TransmitDecision::Deny : EvaluateViewerTransmit(rule, slot)) {
                 case TransmitDecision::Deny:
                     if (info->m_pTransmitEntity) {
                         info->m_pTransmitEntity->Clear(entIndex);

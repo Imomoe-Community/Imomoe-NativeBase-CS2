@@ -13,8 +13,13 @@
 #include <cstrike15_usermessages.pb.h>
 #include <edict.h>
 #include <eiface.h>
+#include <entity2/entityclass.h>
+#include <entity2/entityidentity.h>
+#include <entity2/entityinstance.h>
 #include <entityhandle.h>
+#include <entitytypes.h>
 #include <iserver.h>
+#include <iservernetworkable.h>
 #include <network_connection.pb.h>
 #include <polyhook/polyhook.hpp>
 #include <tier0/utlstring.h>
@@ -25,6 +30,7 @@
 #include "engine.hpp"
 #include "hud_hooks.hpp"
 #include "hud_leases.hpp"
+#include "silhouette_glow_policy.hpp"
 
 namespace funrounds::native::detail {
 namespace {
@@ -56,6 +62,7 @@ std::thread::id g_gameThread;
 std::mutex g_transmitMutex;
 std::map<std::int32_t, int> g_recipients; // -1 until published, and again until deletion.
 void* g_network{};
+ISource2GameEntities* g_gameEntities{};
 void (*g_finishSnapshots)(void*){};
 void* g_clients{};
 int g_clientMessageSlot{-1};
@@ -107,24 +114,55 @@ void Publish(std::int32_t entity, int slot) {
     g_recipients.at(entity) = slot;
 }
 
-void FilterTransmit(const plg::vector<void*>& recipients) {
-    const std::lock_guard lock(g_transmitMutex);
-    for (auto* info : recipients) {
-        if (!info) continue;
-        const int slot = s2sdk::GetTransmitInfoPlayerSlot(info);
-        for (const auto& [entity, recipient] : g_recipients) {
-            if (recipient < 0 || recipient != slot) {
-                s2sdk::ClearTransmitInfoEntity(info, entity);
-                s2sdk::ClearTransmitInfoAlways(info, entity);
-                s2sdk::ClearTransmitInfoOutOfPVS(info, entity);
-                s2sdk::SetTransmitInfoNonPlayer(info, entity);
-            } else {
-                // An owned HUD is independent of its world position and PVS.
-                s2sdk::SetTransmitInfoEntity(info, entity);
-                s2sdk::ClearTransmitInfoNonPlayer(info, entity);
+ResultType FilterTransmit(polyhook::HookHandle, polyhook::ParametersHandle params, int,
+                          polyhook::ReturnHandle, CallbackType) noexcept {
+    if (!params) return ResultType::Ignored;
+    try {
+        const std::lock_guard lock(g_transmitMutex);
+        if (g_recipients.empty()) return ResultType::Ignored;
+        auto** infoList = polyhook::GetArgument<CCheckTransmitInfo**>(params, 1);
+        const auto infoCount = polyhook::GetArgument<std::int32_t>(params, 2);
+        auto* unionTransmitEdicts = polyhook::GetArgument<CBitVec<MAX_EDICTS>*>(params, 3);
+        const auto* entityIndices = polyhook::GetArgument<const std::uint16_t*>(params, 6);
+        const auto entityIndexCount = polyhook::GetArgument<std::int32_t>(params, 7);
+        if (!infoList || infoCount <= 0) return ResultType::Ignored;
+        const auto indexCount = entityIndexCount > 0 ? static_cast<std::size_t>(entityIndexCount) : 0u;
+
+        for (const auto& [handle, recipient] : g_recipients) {
+            auto* entity = static_cast<CEntityInstance*>(EntityFromHandle(handle));
+            if (!entity || HandleFromEntity(entity) != handle) continue;
+            const int entIndex = entity->GetEntityIndex().Get();
+            if (entIndex < 0 || entIndex >= MAX_EDICTS) continue;
+            const bool deleting = entity->m_pEntity && (entity->m_pEntity->m_flags & EF_MARKED_FOR_DELETE) != 0;
+            const bool hasServerClass =
+                !deleting && entity->m_pEntity && entity->m_pEntity->m_pClass &&
+                entity->m_pEntity->m_pClass->m_pServerClass != nullptr;
+            const bool canForceCrossPvs =
+                hasServerClass && unionTransmitEdicts != nullptr &&
+                silhouette_glow::CanForceCrossPvsEntity(
+                    unionTransmitEdicts->IsBitSet(entIndex), entityIndices, indexCount, entIndex);
+
+            for (std::int32_t i = 0; i < infoCount; ++i) {
+                auto* info = infoList[i];
+                if (!info) continue;
+                const int slot = info->m_nPlayerSlot.Get();
+                if (deleting || recipient < 0 || recipient != slot) {
+                    if (info->m_pTransmitEntity) info->m_pTransmitEntity->Clear(entIndex);
+                    if (info->m_pTransmitAlways) info->m_pTransmitAlways->Clear(entIndex);
+                    if (info->m_pTransmitOutOfPVS) info->m_pTransmitOutOfPVS->Clear(entIndex);
+                    if (info->m_pNonTransmitEntity) info->m_pNonTransmitEntity->Set(entIndex);
+                } else if (canForceCrossPvs) {
+                    // An owned HUD is independent of its world position and PVS.
+                    if (info->m_pTransmitEntity) info->m_pTransmitEntity->Set(entIndex);
+                    if (info->m_pNonTransmitEntity) info->m_pNonTransmitEntity->Clear(entIndex);
+                    unionTransmitEdicts->Set(entIndex);
+                }
             }
         }
+    } catch (...) {
+        // CheckTransmit runs inside the engine snapshot loop; never unwind across it.
     }
+    return ResultType::Ignored;
 }
 
 void RetireEntity(const HudLayout& hud) {
@@ -310,7 +348,8 @@ bool DetachTransmit() {
     // Drain any snapshot before transferring the denial from our filter to the
     // engine's entity-indexed DONTSEND bit. A queued entity can outlive this DLL.
     g_finishSnapshots(g_network);
-    return DetachHudTransmit(g_transmitMutex, g_recipients,
+    bool callbackClean = true;
+    const bool entitiesClean = DetachHudTransmit(g_transmitMutex, g_recipients,
         [](std::int32_t handle) {
             auto* entity = static_cast<std::byte*>(EntityFromHandle(handle));
             if (!entity) return true;
@@ -321,19 +360,31 @@ bool DetachTransmit() {
             if ((g_setTransmitState(component, FL_EDICT_DONTSEND) & modes) == FL_EDICT_DONTSEND) return true;
             return BridgeUnavailable(plg::string(std::format("could not disable transmit for retiring HUD handle={}", handle)));
         },
-        [] {
-            s2sdk::OnServerCheckTransmit_Unregister(FilterTransmit);
-            g_transmitListening = false;
-            const std::lock_guard lock(g_transmitMutex);
-            g_recipients.clear();
+        [&] {
+            if (g_gameEntities && __polyhook_FindVirtual2 && __polyhook_IsCallbackRegistered && __polyhook_RemoveCallback) {
+                auto checkTransmit = &ISource2GameEntities::CheckTransmit;
+                const auto hook = polyhook::FindVirtual2(g_gameEntities, reinterpret_cast<void*&>(checkTransmit));
+                callbackClean = DetachCallback(hook, CallbackType::Post, FilterTransmit);
+            } else {
+                callbackClean = false;
+            }
+            if (callbackClean) {
+                g_transmitListening = false;
+                g_gameEntities = nullptr;
+                const std::lock_guard lock(g_transmitMutex);
+                g_recipients.clear();
+            }
         });
+    return entitiesClean && callbackClean;
 }
 
 bool EnsureBridge() {
     if (g_listening) return true;
-    if (!EnsureEngine() || !__s2sdk_QueryInterface || !__s2sdk_OnServerCheckTransmit_Register ||
-        !__s2sdk_OnServerCheckTransmit_Unregister || !__polyhook_HookVirtualTable || !__polyhook_FindVirtual ||
-        !__polyhook_FindVirtual2 || !__polyhook_UnhookVirtualTable || !__polyhook_GetOriginalAddr) {
+    if (!EnsureEngine() || !__s2sdk_QueryInterface ||
+        !__polyhook_HookVirtualTable || !__polyhook_FindVirtual || !__polyhook_FindVirtual2 ||
+        !__polyhook_UnhookVirtualTable || !__polyhook_GetOriginalAddr ||
+        !__polyhook_AddCallback || !__polyhook_RemoveCallback || !__polyhook_IsCallbackRegistered ||
+        !__polyhook_GetArgumentInt32 || !__polyhook_GetArgumentPointer) {
         return BridgeUnavailable("engine interfaces or PolyHook imports are not ready");
     }
     if (g_transmitListening || !DetachHooks()) return BridgeUnavailable("older hook registration has not detached");
@@ -363,7 +414,11 @@ bool EnsureBridge() {
 
     g_clients = s2sdk::QueryInterface("server", INTERFACEVERSION_SERVERGAMECLIENTS);
     g_network = s2sdk::QueryInterface("engine2", NETWORKSERVERSERVICE_INTERFACE_VERSION);
-    if (!g_clients || !g_network) return BridgeUnavailable("missing game-clients or network-server interface");
+    g_gameEntities = static_cast<ISource2GameEntities*>(
+        s2sdk::QueryInterface("server", INTERFACEVERSION_SERVERGAMEENTS));
+    if (!g_clients || !g_network || !g_gameEntities) {
+        return BridgeUnavailable("missing game-clients, game-entities or network-server interface");
+    }
     auto clickHook = polyhook::FindVirtual(g_clients, g_clientMessageSlot);
     const auto original = clickHook ? polyhook::GetOriginalAddr(clickHook)
                                     : (*static_cast<void***>(g_clients))[g_clientMessageSlot];
@@ -393,7 +448,11 @@ bool EnsureBridge() {
         }
         g_hookedEvents[i] = true;
     }
-    s2sdk::OnServerCheckTransmit_Register(FilterTransmit);
+    auto checkTransmit = &ISource2GameEntities::CheckTransmit;
+    const auto transmitHook = polyhook::FindVirtual2(g_gameEntities, reinterpret_cast<void*&>(checkTransmit));
+    if (!transmitHook || !polyhook::AddCallback(transmitHook, CallbackType::Post, FilterTransmit)) {
+        return RollBackHooks("could not observe CheckTransmit for custom HUD filtering");
+    }
     g_transmitListening = true;
     s2sdk::OnClientDisconnect_Register2(ClientDisconnected, 100);
     s2sdk::OnClientSessionStart_Register2(ClientSessionStarted, 100);

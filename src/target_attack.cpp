@@ -268,6 +268,7 @@ bool DetachAssistAudioHooks(bool detachFireBullets, bool detachCommandPost) {
         postClean = DetourSlot(entry, hook).Remove(Phase::Post, FinishAssistCommandScope);
         if (postClean) {
             g_assistPostAttached = false;
+            g_synthesizedAttackScope.Reset();
         }
     }
     if (!g_fireBulletsHookAttached && !g_assistPostAttached) {
@@ -281,6 +282,7 @@ bool AttachAssistAudioHooks() {
     if (!ResolveCommandAssistSupport() || !AcquireCommandHook(Resolve())) return false;
     if (!g_assistPostAttached) {
         if (!DetourSlot(entry, hook).Add(Phase::Post, FinishAssistCommandScope)) return false;
+        g_synthesizedAttackScope.Reset();
         g_assistPostAttached = true;
     }
     if (!g_fireBulletsHookAttached) {
