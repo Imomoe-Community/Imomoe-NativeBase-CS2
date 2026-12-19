@@ -131,4 +131,37 @@ int main() {
     Check(shared.numBullets == 16, "the last stored override must resume");
     for (std::size_t i = 0; i < frame.kCapacity; ++i) frame.leave(write);
     Check(!frame.busy() && shared.numBullets == 2, "overflow returns must balance");
+
+    // Spread scale sanitization and scoped restoration via kWeaponVDataSpreadBit.
+    Check(!SanitizeWeaponSpreadScale(-1.0f).has_value(), "negative spread scale must pass through");
+    Check(!SanitizeWeaponSpreadScale(10.1f).has_value(), "out-of-range spread scale must be rejected");
+    Check(!SanitizeWeaponSpreadScale(std::numeric_limits<float>::quiet_NaN()).has_value(), "NaN spread scale rejected");
+    Check(!SanitizeWeaponSpreadScale(inf).has_value(), "Inf spread scale rejected");
+    Check(SanitizeWeaponSpreadScale(0.0f) == 0.0f, "zero spread scale must be accepted");
+    Check(SanitizeWeaponSpreadScale(10.0f) == 10.0f, "max spread scale must be accepted");
+
+    std::array<float, 2> scaled{};
+    Check(ApplyWeaponSpreadScale({0.04f, 0.08f}, 0.0f, scaled) && scaled[0] == 0.0f && scaled[1] == 0.0f,
+          "zero scale collapses both firing-mode spreads");
+    Check(!ApplyWeaponSpreadScale({0.04f, 0.08f}, 1.0f, scaled), "identity scale must report unchanged");
+    Check(!ApplyWeaponSpreadScale({0.0f, 0.0f}, 0.0f, scaled), "zero-on-zero must report unchanged");
+    Check(!ApplyWeaponSpreadScale({0.04f, 0.08f}, -0.5f, scaled), "negative scale must not apply");
+    Check(!ApplyWeaponSpreadScale({std::numeric_limits<float>::max(), 1.0f}, 2.0f, scaled),
+          "overflowing spread scale must be rejected");
+
+    WeaponVDataSnapshot spreadProfile{8, 42, 4.0f, 2.0f, 3.0f, 8192.0f, 0.98f, {0.045f, 0.09f}};
+    const auto writeSpread = [](void* data, std::uint32_t mask, const WeaponVDataSnapshot& values) {
+        Check(mask == kWeaponVDataSpreadBit, "only the spread field should be written");
+        static_cast<WeaponVDataSnapshot*>(data)->spread = values.spread;
+    };
+    WeaponVDataFrame spreadFrame;
+    spreadFrame.enter(writeSpread, [&] {
+        auto next = spreadProfile;
+        Check(ApplyWeaponSpreadScale(spreadProfile.spread, 0.0f, next.spread), "expected spread change");
+        spreadFrame.apply(&spreadProfile, kWeaponVDataSpreadBit, spreadProfile, next, writeSpread);
+    });
+    Check(spreadProfile.spread[0] == 0.0f && spreadProfile.spread[1] == 0.0f, "spread must be zeroed during fire");
+    spreadFrame.leave(writeSpread);
+    Check(!spreadFrame.busy() && spreadProfile.spread[0] == 0.045f && spreadProfile.spread[1] == 0.09f,
+          "spread must restore unconditionally on return");
 }

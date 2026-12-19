@@ -1,6 +1,6 @@
 {
   "$schema": "https://raw.githubusercontent.com/untrustedmodders/plugify/refs/tags/v3.1.0/schemas/plugin.schema.json",
-  "version": "0.9.4",
+  "version": "0.9.5",
   "name": "imomoe_native_base",
   "description": "Shared Source 2 engine bridges for Imomoe plugins",
   "author": "Mai Ooizumi",
@@ -509,6 +509,25 @@
       "retType": { "type": "bool" }
     },
     {
+      "name": "HasPlayerWeaponSpreadScaleSupport",
+      "funcName": "HasPlayerWeaponSpreadScaleSupport",
+      "group": "WeaponVData",
+      "description": "Checks the shared fire detours and CCSWeaponBaseVData::m_flSpread schema field without installing hooks.",
+      "paramTypes": [],
+      "retType": { "type": "bool" }
+    },
+    {
+      "name": "SetPlayerWeaponSpreadScale",
+      "funcName": "SetPlayerWeaponSpreadScale",
+      "group": "WeaponVData",
+      "description": "On the game thread, registers a callback that multiplies m_flSpread[0..2] during firearm discharge (0 collapses pellet/secondary spread; negative leaves unchanged).",
+      "paramTypes": [
+        { "name": "active", "type": "bool", "ref": false },
+        { "name": "query", "type": "function", "prototype": "PlayerWeaponSpreadScaleQuery", "ref": false }
+      ],
+      "retType": { "type": "bool" }
+    },
+    {
       "name": "HasTeamFlashProtectionSupport",
       "funcName": "HasTeamFlashProtectionSupport",
       "group": "TeamFlash",
@@ -571,6 +590,29 @@
           "name": "blocked",
           "type": "bool"
         }
+      ],
+      "retType": {
+        "type": "bool"
+      }
+    },
+    {
+      "name": "HasDefuserPickupAccessSupport",
+      "funcName": "HasDefuserPickupAccessSupport",
+      "group": "C4Access",
+      "description": "Resolves the native item_defuser touch handler, GiveDefuser function, and required pawn/item-services schema fields without installing hooks.",
+      "paramTypes": [],
+      "retType": {
+        "type": "bool"
+      }
+    },
+    {
+      "name": "SetDefuserPickupAccess",
+      "funcName": "SetDefuserPickupAccess",
+      "group": "C4Access",
+      "description": "Enables or disables non-CT item_defuser pickup admission on the game thread via a synchronous callback.",
+      "paramTypes": [
+        { "name": "enabled", "type": "bool", "ref": false },
+        { "name": "callback", "type": "function", "prototype": "DefuserPickupCallback", "ref": false }
       ],
       "retType": {
         "type": "bool"
@@ -698,6 +740,19 @@
       ],
       "retType": {
         "type": "int32"
+      }
+    },
+    {
+      "name": "SetReloadSyncTargetsCallback",
+      "funcName": "SetReloadSyncTargetsCallback",
+      "group": "ReloadSync",
+      "description": "On the game thread, registers or removes a per-slot callback returning a 64-bit mask of players to force-reload when a player starts reloading.",
+      "paramTypes": [
+        { "name": "enabled", "type": "bool", "ref": false },
+        { "name": "callback", "type": "function", "prototype": "ReloadSyncTargetsCallback", "ref": false }
+      ],
+      "retType": {
+        "type": "bool"
       }
     },
     {
@@ -1940,6 +1995,41 @@
         { "name": "outClearButtons", "type": "uint64", "ref": true }
       ],
       "retType": { "type": "uint32" }
+    },
+    {
+      "name": "ReloadSyncTargetsCallback",
+      "funcName": "ReloadSyncTargetsCallback",
+      "description": "Returns a 64-bit bitmask of player slots (0..63) to queue for native reload when the source player starts reloading. The source player's own bit is ignored.",
+      "paramTypes": [
+        { "name": "slot", "type": "int32", "ref": false },
+        { "name": "pawn", "type": "int32", "ref": false },
+        { "name": "controller", "type": "int32", "ref": false }
+      ],
+      "retType": { "type": "uint64" }
+    },
+    {
+      "name": "DefuserPickupCallback",
+      "funcName": "DefuserPickupCallback",
+      "description": "Returns true to allow a live non-CT player to pick up the touched item_defuser entity.",
+      "paramTypes": [
+        { "name": "defuserHandle", "type": "int32", "ref": false },
+        { "name": "pawnHandle", "type": "int32", "ref": false },
+        { "name": "controllerHandle", "type": "int32", "ref": false },
+        { "name": "slot", "type": "int32", "ref": false }
+      ],
+      "retType": { "type": "bool" }
+    },
+    {
+      "name": "PlayerWeaponSpreadScaleQuery",
+      "funcName": "PlayerWeaponSpreadScaleQuery",
+      "description": "Returns <0 to keep m_flSpread unchanged, or a finite multiplier in [0, 10] applied to both firing modes during the firearm discharge.",
+      "paramTypes": [
+        { "name": "slot", "type": "int32", "ref": false },
+        { "name": "pawn", "type": "int32", "ref": false },
+        { "name": "controller", "type": "int32", "ref": false },
+        { "name": "weapon", "type": "int32", "ref": false }
+      ],
+      "retType": { "type": "float" }
     }
   ]
 }

@@ -188,6 +188,15 @@ void LifecycleClearsRequests(const PlayerIdentity& a, const PlayerIdentity& b) {
     Require(!policy.Begin(a, 1200, false) && policy.fullReceipts[slot] == a);
 }
 
+void TargetSlotMaskClearsOnlySourceBit() {
+    Require(FilterTargetSlotMask(0b1111ULL, 1) == 0b1101ULL);
+    Require(FilterTargetSlotMask(0b1111ULL, 0) == 0b1110ULL);
+    Require(FilterTargetSlotMask(~std::uint64_t{0}, 63) == ((~std::uint64_t{0}) & ~(std::uint64_t{1} << 63)));
+    Require(FilterTargetSlotMask(0ULL, 3) == 0ULL);
+    Require(FilterTargetSlotMask(0b1010ULL, -1) == 0b1010ULL);
+    Require(FilterTargetSlotMask(0b1010ULL, 64) == 0b1010ULL);
+}
+
 } // namespace
 
 int main() {
@@ -202,4 +211,5 @@ int main() {
     ReloadTransitionBroadcastsOnce(a);
     FramesSuppressOnlyTheirOwnInjection(a, b);
     LifecycleClearsRequests(a, b);
+    TargetSlotMaskClearsOnlySourceBit();
 }

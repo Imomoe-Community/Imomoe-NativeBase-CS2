@@ -26,6 +26,13 @@ constexpr bool ReadyToReject(std::int32_t clip, std::int32_t nextPrimaryAttackTi
     return clip >= 0 && nextPrimaryAttackTick < currentTick;
 }
 
+constexpr std::uint64_t FilterTargetSlotMask(std::uint64_t mask, int sourceSlot) noexcept {
+    if (sourceSlot >= 0 && sourceSlot < kMaxPlayers) {
+        mask &= ~(std::uint64_t{1} << sourceSlot);
+    }
+    return mask;
+}
+
 struct PlayerLife {
     int slot{-1};
     int controller{-1};

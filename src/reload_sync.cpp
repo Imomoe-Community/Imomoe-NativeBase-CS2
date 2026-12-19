@@ -11,6 +11,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <utility>
 
 #include <plugin_export.h>
@@ -74,10 +75,19 @@ struct SyncSchema {
     bool ready{};
     bool tickReady{};
 } g_syncSchema;
+using ReloadSyncTargetsCallback = std::uint64_t (*)(std::int32_t, std::int32_t, std::int32_t);
+
 thread_local DispatchStack g_dispatch;
 thread_local std::size_t g_untrackedDispatchDepth{};
 bool g_enabled{};
 bool g_fullMagazineEnabled{};
+ReloadSyncTargetsCallback g_targetsOwner{};
+ReloadSyncTargetsCallback g_targetsCallback{};
+std::thread::id g_targetsThread{};
+
+bool SyncActive() noexcept {
+    return g_enabled || g_targetsCallback != nullptr;
+}
 bool g_reloadEventRegistered{};
 bool g_roundEndEventRegistered{};
 std::array<bool, 5> g_lifecycleEventsRegistered{};
@@ -557,10 +567,22 @@ void RestoreEdit(const DispatchFrame& frame) noexcept {
     std::memcpy(frame.editedButtons, states, sizeof(states[0]));
 }
 
-void QueueOtherPlayers(const PlayerLife& source, int tick) {
+void QueuePlayers(const PlayerIdentity& source, int tick) {
+    std::uint64_t targetMask = 0;
+    if (g_enabled) {
+        targetMask = ~std::uint64_t{0};
+    } else if (g_targetsCallback && std::this_thread::get_id() == g_targetsThread) {
+        try {
+            targetMask = g_targetsCallback(source.slot, source.pawnHandle, source.controller);
+        } catch (...) {
+            targetMask = 0;
+        }
+    }
+    targetMask = FilterTargetSlotMask(targetMask, source.slot);
+    if (targetMask == 0) return;
     const int count = std::min(s2sdk::GetMaxClients(), kMaxPlayers);
     for (int slot = 0; slot < count; ++slot) {
-        if (slot == source.slot) continue;
+        if ((targetMask & (std::uint64_t{1} << slot)) == 0) continue;
         PlayerLife life;
         if (!ReadLife(slot, life)) continue;
         const int active = ActiveWeapon(life);
@@ -650,7 +672,7 @@ polyhook::ResultType Input(polyhook::HookHandle,
             const auto& player = *frame.player;
             auto& attempt = g_policy.fullAttempts[static_cast<std::size_t>(player.slot)];
             if (frame.ownsFullAttempt && attempt == player) attempt.reset();
-            if (!g_enabled || (!frame.attempted && !frame.ShouldBroadcast(true))) return Result::Ignored;
+            if (!SyncActive() || (!frame.attempted && !frame.ShouldBroadcast(true))) return Result::Ignored;
 
             const bool sameWeapon = SameTarget(player);
             const bool nowReloading = sameWeapon && ReadAt<bool>(frame.weapon, g_syncSchema.reloading.offset);
@@ -663,7 +685,7 @@ polyhook::ResultType Input(polyhook::HookHandle,
                                   ReadAt<std::int32_t>(frame.weapon, g_syncSchema.nextPrimaryAttackTick.offset), tick);
                 g_policy.Finish(player, tick, accepted, rejected);
             }
-            if (frame.ShouldBroadcast(nowReloading)) QueueOtherPlayers(player, tick);
+            if (frame.ShouldBroadcast(nowReloading)) QueuePlayers(player, tick);
             return Result::Ignored;
         }
         if (g_untrackedDispatchDepth != 0) {
@@ -678,7 +700,7 @@ polyhook::ResultType Input(polyhook::HookHandle,
             ++g_untrackedDispatchDepth;
             return Result::Ignored;
         }
-        if (!frame->weapon || !g_enabled) return Result::Ignored;
+        if (!frame->weapon || !SyncActive()) return Result::Ignored;
         frame->player = PlayerForWeapon(s2sdk::EntPointerToEntHandle(frame->weapon));
         if (!frame->player) return Result::Ignored;
 
@@ -736,10 +758,10 @@ s2sdk::ResultType Event(const plg::string& name, void* event, bool) noexcept {
             }
         }
         const bool synthetic = g_untrackedDispatchDepth == 0 && g_dispatch.ObserveReloadEvent(source);
-        if (g_enabled) {
+        if (SyncActive()) {
             const int tick = s2sdk::GetGameTickCount();
             g_policy.Finish(life, tick, true, false);
-            if (!synthetic) QueueOtherPlayers(life, tick);
+            if (!synthetic) QueuePlayers(source, tick);
         }
     } catch (...) {
         Log("weapon_reload event inspection failed");
@@ -799,17 +821,37 @@ ReloadPolicyResult StopReloadPolicy(bool immediate) noexcept {
 }
 
 ReloadPolicyResult UpdateReloadPolicy(bool synchronize, bool allowFullMagazine, bool immediate) noexcept {
-    if (!synchronize && !allowFullMagazine) return StopReloadPolicy(immediate);
+    if (!synchronize && !allowFullMagazine) {
+        if (!immediate && g_targetsCallback != nullptr) {
+            g_enabled = false;
+            g_fullMagazineEnabled = false;
+            g_policy.fullAttempts.fill(std::nullopt);
+            if (HasFullReceipts()) {
+                PruneFinishedReceipts();
+                if (HasFullReceipts()) return ReloadPolicyResult::Draining;
+            }
+            return RemoveFullHooks() ? ReloadPolicyResult::Settled : ReloadPolicyResult::Failed;
+        }
+        if (immediate) {
+            g_targetsCallback = nullptr;
+            g_targetsOwner = nullptr;
+        }
+        return StopReloadPolicy(immediate);
+    }
     if (immediate || (synchronize && !HasReloadSyncSupport()) ||
         (allowFullMagazine && !HasFullMagazineReloadSupport())) return ReloadPolicyResult::Failed;
     if (!InstallInputHook() || !InstallEvents() ||
         (allowFullMagazine && !InstallFullHooks())) {
-        (void)StopReloadPolicy(false);
+        if (g_targetsCallback == nullptr) {
+            (void)StopReloadPolicy(false);
+        } else if (allowFullMagazine && !HasFullReceipts()) {
+            (void)RemoveFullHooks();
+        }
         return ReloadPolicyResult::Failed;
     }
     g_enabled = synchronize;
     g_fullMagazineEnabled = allowFullMagazine;
-    if (!synchronize) g_policy.ClearPending();
+    if (!SyncActive()) g_policy.ClearPending();
     if (!allowFullMagazine) {
         g_policy.fullAttempts.fill(std::nullopt);
         if (HasFullReceipts()) {
@@ -821,7 +863,39 @@ ReloadPolicyResult UpdateReloadPolicy(bool synchronize, bool allowFullMagazine, 
     return ReloadPolicyResult::Settled;
 }
 
+bool SetReloadSyncTargetsCallback(bool enabled, ReloadSyncTargetsCallback callback) noexcept {
+    if (enabled) {
+        if (!callback || (g_targetsOwner && g_targetsOwner != callback)) return false;
+        if (g_targetsCallback == callback) {
+            return g_targetsThread == std::this_thread::get_id();
+        }
+        if (!HasReloadSyncSupport()) return false;
+        if (!InstallInputHook() || !InstallEvents()) {
+            if (!g_enabled && !g_fullMagazineEnabled) {
+                (void)StopReloadPolicy(false);
+            }
+            return false;
+        }
+        g_targetsOwner = callback;
+        g_targetsCallback = callback;
+        g_targetsThread = std::this_thread::get_id();
+        return true;
+    }
+    if (g_targetsOwner && g_targetsOwner != callback) return false;
+    g_targetsCallback = nullptr;
+    g_targetsOwner = nullptr;
+    if (!g_enabled) {
+        g_policy.ClearPending();
+    }
+    if (!g_enabled && !g_fullMagazineEnabled) {
+        return StopReloadPolicy(false) != ReloadPolicyResult::Failed;
+    }
+    return true;
+}
+
 bool ShutdownReloadSync() noexcept {
+    g_targetsCallback = nullptr;
+    g_targetsOwner = nullptr;
     const bool clean = StopReloadPolicy(true) == ReloadPolicyResult::Settled;
     if (clean) g_syncSchema = {};
     return clean;
@@ -831,6 +905,11 @@ bool ShutdownReloadSync() noexcept {
 
 extern "C" PLUGIN_API std::int32_t UpdateReloadPolicy(bool synchronize, bool allowFullMagazine, bool immediate) {
     return static_cast<std::int32_t>(funrounds::native::detail::UpdateReloadPolicy(synchronize, allowFullMagazine, immediate));
+}
+
+extern "C" PLUGIN_API bool SetReloadSyncTargetsCallback(bool enabled,
+                                                        funrounds::native::detail::ReloadSyncTargetsCallback callback) {
+    return funrounds::native::detail::SetReloadSyncTargetsCallback(enabled, callback);
 }
 
 extern "C" PLUGIN_API bool HasReloadSyncSupport() {

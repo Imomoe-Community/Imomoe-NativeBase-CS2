@@ -8,6 +8,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [0.9.5] - 2026-12-20
+
+- **按玩家槽位换弹传染 / Per-slot reload sync targets:** 新增 `SetReloadSyncTargetsCallback`（原型 `ReloadSyncTargetsCallback`），支持按触发玩家槽位返回目标槽位 64 位掩码（自动过滤自身），并与现有全局 `UpdateReloadPolicy` 共存。 / Adds `SetReloadSyncTargetsCallback` (`ReloadSyncTargetsCallback`) returning a 64-bit target slot mask per reloading player (self bit cleared), coexisting with global `UpdateReloadPolicy`.
+- **非 CT 拾取拆弹钳 / Non-CT defuser pickup access:** 新增 `HasDefuserPickupAccessSupport` 与 `SetDefuserPickupAccess`（原型 `DefuserPickupCallback`），通过 `CItemDefuser::DefuserTouch` 与 `CCSPlayer_ItemServices::GiveDefuser` 的纯 PolyHook Detour 放行回调批准的拾取（含双拾取去重）。 / Adds `HasDefuserPickupAccessSupport` and `SetDefuserPickupAccess` (`DefuserPickupCallback`) using pure PolyHook detours on `DefuserTouch` and native `GiveDefuser` with double-pickup protection.
+- **逐玩家武器散布缩放 / Per-player weapon spread scale:** 新增 `HasPlayerWeaponSpreadScaleSupport` 与 `SetPlayerWeaponSpreadScale`（原型 `PlayerWeaponSpreadScaleQuery`），复用现有 `WeaponGunFire` / `WeaponShotgunFire` Detour 在开火作用域内缩放并还原 `CCSWeaponBaseVData::m_flSpread`（覆盖霰弹枪与 R8 副模式聚点）。 / Adds `HasPlayerWeaponSpreadScaleSupport` and `SetPlayerWeaponSpreadScale` (`PlayerWeaponSpreadScaleQuery`), scaling and restoring `CCSWeaponBaseVData::m_flSpread` inside the shared fire detours (zero new signatures).
+
 ## [0.9.4] - 2026-12-18
 
 - **玩家阵营 / Player factions:** 新增 `HasPlayerFactionRelationSupport`、`SetPlayerFactionTable` 和 `ClearPlayerFactionTable`。按完整 Pawn 句柄覆盖敌友关系，无需更改原生队伍或友伤设置。 / Override combat and BOT relations by full pawn handle without changing teams or friendly-fire settings. Unassigned pairs and self-damage retain native rules.

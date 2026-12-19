@@ -18,6 +18,7 @@ namespace {
 
 using Callback = std::uint32_t (*)(std::int32_t, std::int32_t, std::int32_t, std::int32_t,
                                    std::int32_t&, std::int32_t&, float&, float&, float&, float&, float&);
+using SpreadCallback = float (*)(std::int32_t, std::int32_t, std::int32_t, std::int32_t);
 using Phase = polyhook::CallbackType;
 using Result = polyhook::ResultType;
 constexpr auto kWeaponGunFire = SignatureKey{"FunRounds::WeaponGunFire"};
@@ -51,6 +52,9 @@ struct Metadata {
         {"m_flRangeModifier", kWeaponVDataRangeModifierBit, &WeaponVDataSnapshot::rangeModifier},
     };
 
+    SchemaField spread{};
+    bool spreadReady{};
+
     template <typename Visit>
     void forEachField(Visit visit) {
         for (auto& field : integers) visit(field);
@@ -68,6 +72,7 @@ struct Hook {
 struct State {
     Hook gun{}, shotgun{};
     Callback owner{}, callback{};
+    SpreadCallback spreadOwner{}, spreadCallback{};
     std::thread::id gameThread{};
 } g_state;
 
@@ -94,6 +99,13 @@ bool Resolve() {
     return true;
 }
 
+bool ResolveSpread() {
+    if (g_metadata.spreadReady) return true;
+    if (!Resolve()) return false;
+    g_metadata.spreadReady = ResolveSchemaField("CCSWeaponBaseVData", "m_flSpread", sizeof(float) * 2, g_metadata.spread);
+    return g_metadata.spreadReady;
+}
+
 void WriteFields(void* vdata, std::uint32_t mask, const WeaponVDataSnapshot& values) noexcept {
     g_metadata.forEachField([&](const auto& field) {
         if (mask & field.bit) {
@@ -101,6 +113,10 @@ void WriteFields(void* vdata, std::uint32_t mask, const WeaponVDataSnapshot& val
             std::memcpy(static_cast<std::byte*>(vdata) + field.schema.offset, &value, sizeof(value));
         }
     });
+    if ((mask & kWeaponVDataSpreadBit) != 0 && g_metadata.spreadReady) {
+        std::memcpy(static_cast<std::byte*>(vdata) + g_metadata.spread.offset,
+                    values.spread.data(), sizeof(values.spread));
+    }
 }
 
 void BeginShot(polyhook::ParametersHandle params) {
@@ -124,15 +140,27 @@ void BeginShot(polyhook::ParametersHandle params) {
         std::memcpy(&value, vdata + field.schema.offset, sizeof(value));
     });
     auto candidate = original;
-    const auto requested = g_state.callback(slot, pawnHandle, controllerHandle, weaponHandle, candidate.numBullets,
-        candidate.damage, candidate.headshotMultiplier, candidate.armorRatio, candidate.penetration,
-        candidate.range, candidate.rangeModifier);
-    WeaponVDataSnapshot sanitized;
-    auto mask = SanitizeWeaponVDataOverride(requested, candidate, sanitized);
-    g_metadata.forEachField([&](const auto& field) {
-        if (sanitized.*field.member == original.*field.member) mask &= ~field.bit;
-    });
-    g_frame.apply(vdata, mask, original, sanitized, WriteFields);
+    std::uint32_t mask = 0;
+    if (g_state.callback) {
+        const auto requested = g_state.callback(slot, pawnHandle, controllerHandle, weaponHandle, candidate.numBullets,
+            candidate.damage, candidate.headshotMultiplier, candidate.armorRatio, candidate.penetration,
+            candidate.range, candidate.rangeModifier);
+        WeaponVDataSnapshot sanitized;
+        mask = SanitizeWeaponVDataOverride(requested, candidate, sanitized);
+        g_metadata.forEachField([&](const auto& field) {
+            if (sanitized.*field.member == original.*field.member) mask &= ~field.bit;
+        });
+        candidate = sanitized;
+    }
+    if (g_state.spreadCallback && type != g_metadata.taserType && g_metadata.spreadReady) {
+        std::memcpy(original.spread.data(), vdata + g_metadata.spread.offset, sizeof(original.spread));
+        candidate.spread = original.spread;
+        const float scale = g_state.spreadCallback(slot, pawnHandle, controllerHandle, weaponHandle);
+        if (ApplyWeaponSpreadScale(original.spread, scale, candidate.spread)) {
+            mask |= kWeaponVDataSpreadBit;
+        }
+    }
+    g_frame.apply(vdata, mask, original, candidate, WriteFields);
 }
 
 Result FireScope(polyhook::HookHandle, polyhook::ParametersHandle params, std::int32_t,
@@ -141,17 +169,15 @@ Result FireScope(polyhook::HookHandle, polyhook::ParametersHandle params, std::i
     if (phase == Phase::Post) {
         g_frame.leave(WriteFields);
     } else {
-        g_frame.enter(WriteFields, [&] { if (params && g_state.callback) BeginShot(params); });
+        g_frame.enter(WriteFields, [&] {
+            if (params && (g_state.callback || g_state.spreadCallback)) BeginShot(params);
+        });
     }
     return Result::Ignored;
 }
 
-bool Attach(Callback callback) {
-    if (!callback || (g_state.owner && g_state.owner != callback)) return false;
-    if (g_state.owner && g_state.gameThread != std::this_thread::get_id()) return false;
-    if (g_state.callback) return true;
-    if (!Resolve()) return false;
-    g_state.owner = callback;
+bool EnsureDetoursInstalled() {
+    if (g_state.callback || g_state.spreadCallback) return true;
     g_state.gameThread = std::this_thread::get_id();
     using T = polyhook::DataType;
     auto gun = g_state.gun.slot();
@@ -165,28 +191,85 @@ bool Attach(Callback callback) {
                                             -1, kWeaponShotgunFire.name().data());
             }) && gun.Add(Phase::Post, FireScope) && shotgun.Add(Phase::Post, FireScope) &&
             gun.Add(Phase::Pre, FireScope) && shotgun.Add(Phase::Pre, FireScope)) {
-            g_state.callback = callback;
             return true;
         }
     } catch (...) {
         // A partially registered pair follows the same rollback path.
     }
-    (void)ShutdownWeaponVDataOverride();
     return false;
+}
+
+bool ReleaseDetoursIfUnused() noexcept {
+    if (g_state.callback || g_state.spreadCallback) return true;
+    if (g_frame.busy()) return false;
+    const auto remove = [](DetourSlot slot) {
+        return slot.Remove(Phase::Pre, FireScope) && slot.Remove(Phase::Post, FireScope) && slot.Release();
+    };
+    const bool shotgunClean = remove(g_state.shotgun.slot());
+    return remove(g_state.gun.slot()) && shotgunClean;
+}
+
+bool Attach(Callback callback) {
+    if (!callback || (g_state.owner && g_state.owner != callback)) return false;
+    if ((g_state.owner || g_state.spreadOwner) && g_state.gameThread != std::this_thread::get_id()) return false;
+    if (g_state.callback) return true;
+    if (!Resolve()) return false;
+    if (!EnsureDetoursInstalled()) {
+        (void)ReleaseDetoursIfUnused();
+        return false;
+    }
+    g_state.owner = callback;
+    g_state.callback = callback;
+    return true;
+}
+
+bool Detach(Callback callback) noexcept {
+    if (g_state.owner && g_state.owner != callback) return false;
+    if ((g_state.owner || g_state.spreadOwner) && g_state.gameThread != std::this_thread::get_id()) return false;
+    if (!g_state.spreadCallback && g_frame.busy()) return false;
+    g_state.callback = nullptr;
+    if (!ReleaseDetoursIfUnused()) return false;
+    g_state.owner = nullptr;
+    return true;
+}
+
+bool AttachSpread(SpreadCallback callback) {
+    if (!callback || (g_state.spreadOwner && g_state.spreadOwner != callback)) return false;
+    if ((g_state.owner || g_state.spreadOwner) && g_state.gameThread != std::this_thread::get_id()) return false;
+    if (g_state.spreadCallback) return true;
+    if (!ResolveSpread()) return false;
+    if (!EnsureDetoursInstalled()) {
+        (void)ReleaseDetoursIfUnused();
+        return false;
+    }
+    g_state.spreadOwner = callback;
+    g_state.spreadCallback = callback;
+    return true;
+}
+
+bool DetachSpread(SpreadCallback callback) noexcept {
+    if (g_state.spreadOwner && g_state.spreadOwner != callback) return false;
+    if ((g_state.owner || g_state.spreadOwner) && g_state.gameThread != std::this_thread::get_id()) return false;
+    if (!g_state.callback && g_frame.busy()) return false;
+    g_state.spreadCallback = nullptr;
+    if (!ReleaseDetoursIfUnused()) return false;
+    g_state.spreadOwner = nullptr;
+    return true;
 }
 
 } // namespace
 
 bool ShutdownWeaponVDataOverride() noexcept {
     try {
-        if ((g_state.owner && g_state.gameThread != std::this_thread::get_id()) || g_frame.busy()) return false;
+        if (((g_state.owner || g_state.spreadOwner) && g_state.gameThread != std::this_thread::get_id()) ||
+            g_frame.busy()) {
+            return false;
+        }
         g_state.callback = nullptr;
-        const auto remove = [](DetourSlot slot) {
-            return slot.Remove(Phase::Pre, FireScope) && slot.Remove(Phase::Post, FireScope) && slot.Release();
-        };
-        const bool shotgunClean = remove(g_state.shotgun.slot());
-        if (!remove(g_state.gun.slot()) || !shotgunClean) return false;
+        g_state.spreadCallback = nullptr;
+        if (!ReleaseDetoursIfUnused()) return false;
         g_state.owner = nullptr;
+        g_state.spreadOwner = nullptr;
         return true;
     } catch (...) {
         return false;
@@ -208,7 +291,25 @@ extern "C" PLUGIN_API bool HasWeaponVDataOverrideSupport() noexcept {
 extern "C" PLUGIN_API bool SetWeaponVDataOverrideCallback(bool enabled, funrounds::native::detail::Callback callback) noexcept {
     try {
         using namespace funrounds::native::detail;
-        return enabled ? Attach(callback) : (g_state.owner && g_state.owner != callback) || ShutdownWeaponVDataOverride();
+        return enabled ? Attach(callback) : Detach(callback);
+    } catch (...) {
+        return false;
+    }
+}
+
+extern "C" PLUGIN_API bool HasPlayerWeaponSpreadScaleSupport() noexcept {
+    try {
+        return funrounds::native::detail::ResolveSpread();
+    } catch (...) {
+        return false;
+    }
+}
+
+extern "C" PLUGIN_API bool SetPlayerWeaponSpreadScale(bool active,
+                                                      funrounds::native::detail::SpreadCallback query) noexcept {
+    try {
+        using namespace funrounds::native::detail;
+        return active ? AttachSpread(query) : DetachSpread(query);
     } catch (...) {
         return false;
     }

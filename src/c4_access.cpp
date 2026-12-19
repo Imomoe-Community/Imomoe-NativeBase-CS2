@@ -7,7 +7,9 @@
 #include <array>
 #include <cstdint>
 #include <cstring>
+#include <thread>
 #include <unordered_map>
+#include <unordered_set>
 
 #if defined(_WIN32)
 #define WIN32_LEAN_AND_MEAN
@@ -143,10 +145,23 @@ struct TeamCompare {
     }
 };
 
+using DefuserPickupCallback = bool (*)(std::int32_t defuserHandle, std::int32_t pawnHandle,
+                                       std::int32_t controllerHandle, std::int32_t slot);
+using GiveDefuserFn = void (*)(void* itemServices, bool fromPickup);
+
 SchemaField g_team{};
 SchemaField g_owner{};
+SchemaField g_controller{};
+SchemaField g_itemServices{};
+SchemaField g_hasDefuser{};
+GiveDefuserFn g_giveDefuser{};
 bool g_plantBlocked{};
 std::unordered_map<std::int32_t, std::uint8_t> g_plantingTeams;
+std::unordered_set<std::int32_t> g_consumedDefusers;
+DefuserPickupCallback g_defuserOwner{};
+DefuserPickupCallback g_defuserCallback{};
+std::thread::id g_defuserGameThread{};
+thread_local bool g_inDefuserPickup{};
 
 std::uint8_t Team(const void* pawn) noexcept {
     return pawn ? *(static_cast<const std::uint8_t*>(pawn) + g_team.offset) : 0;
@@ -232,17 +247,79 @@ polyhook::ResultType PlantPre(polyhook::HookHandle, Args args, std::int32_t,
     }
 }
 
+polyhook::ResultType DefuserTouchPost(polyhook::HookHandle, Args args, std::int32_t,
+                                      polyhook::ReturnHandle, polyhook::CallbackType) noexcept {
+    if (g_inDefuserPickup || !g_defuserCallback || !g_giveDefuser ||
+        std::this_thread::get_id() != g_defuserGameThread) {
+        return Ignored;
+    }
+    try {
+        auto* defuser = polyhook::GetArgument<void*>(args, 0);
+        auto* other = static_cast<std::byte*>(polyhook::GetArgument<void*>(args, 1));
+        if (!defuser || !other) return Ignored;
+        const auto defuserHandle = HandleFromEntity(defuser);
+        if (defuserHandle == -1 || EntityFromHandle(defuserHandle) != defuser) return Ignored;
+        if (g_consumedDefusers.contains(defuserHandle)) return Ignored;
+        if (s2sdk::GetEntityClassname(defuserHandle) != "item_defuser") return Ignored;
+        std::int32_t slot{}, pawnHandle{}, controllerHandle{};
+        if (!ResolvePlayerIdentity(other, g_controller, slot, pawnHandle, controllerHandle) ||
+            !s2sdk::IsClientAlive(slot) || Team(other) == kCt) {
+            return Ignored;
+        }
+        void* itemServices{};
+        std::memcpy(&itemServices, other + g_itemServices.offset, sizeof(itemServices));
+        if (!itemServices) return Ignored;
+        bool hasDefuser{};
+        std::memcpy(&hasDefuser, static_cast<const std::byte*>(itemServices) + g_hasDefuser.offset, sizeof(hasDefuser));
+        if (hasDefuser) return Ignored;
+        g_inDefuserPickup = true;
+        bool allow = false;
+        try {
+            allow = g_defuserCallback(defuserHandle, pawnHandle, controllerHandle, slot);
+        } catch (...) {
+            allow = false;
+        }
+        if (allow) {
+            std::erase_if(g_consumedDefusers, [](std::int32_t handle) { return !EntityFromHandle(handle); });
+            g_consumedDefusers.insert(defuserHandle);
+            g_giveDefuser(itemServices, true);
+            s2sdk::RemoveEntity(defuserHandle);
+        }
+        g_inDefuserPickup = false;
+    } catch (...) {
+        g_inDefuserPickup = false;
+    }
+    return Ignored;
+}
+
 Hook g_factory{SignatureKey{"FunRounds::C4Factory"}, Post, CapturePlant};
 Hook g_select{SignatureKey{"FunRounds::C4DefuseSelect"}, Post, SelectPost};
 Hook g_begin{SignatureKey{"FunRounds::C4DefuseBegin"}, Pre, BeginPre};
 Hook g_plant{SignatureKey{"FunRounds::C4Plant"}, Pre, PlantPre};
+Hook g_defuserTouch{SignatureKey{"FunRounds::DefuserTouch"}, Post, DefuserTouchPost};
 TeamCompare g_selectCompare{SignatureKey{"FunRounds::C4DefuseSelectTeamCompare"}, OffsetKey{"FunRounds::C4DefuseSelectTeamCompare::Width"}};
 TeamCompare g_beginCompare{SignatureKey{"FunRounds::C4DefuseBeginTeamCompare"}, OffsetKey{"FunRounds::C4DefuseBeginTeamCompare::Width"}};
 bool g_defuseActive{};
+bool g_defuserPickupActive{};
 bool g_mapEndRegistered{};
 
 void OnMapEnd() noexcept {
     g_plantingTeams.clear();
+    g_consumedDefusers.clear();
+}
+
+void EnsureMapEndRegistered() {
+    if (!g_mapEndRegistered) {
+        s2sdk::OnMapEnd_Register(OnMapEnd);
+        g_mapEndRegistered = true;
+    }
+}
+
+void MaybeUnregisterMapEnd() {
+    if (g_mapEndRegistered && !g_defuseActive && !g_defuserPickupActive) {
+        s2sdk::OnMapEnd_Unregister(OnMapEnd);
+        g_mapEndRegistered = false;
+    }
 }
 
 bool HasHookImports() {
@@ -264,13 +341,22 @@ bool StopDefuse() {
     g_defuseActive = false;
     if (beginRemoved && selectRemoved && factoryRemoved) {
         g_plantingTeams.clear();
-        if (g_mapEndRegistered) {
-            s2sdk::OnMapEnd_Unregister(OnMapEnd);
-            g_mapEndRegistered = false;
-        }
+        MaybeUnregisterMapEnd();
         return true;
     }
     return false;
+}
+
+bool StopDefuserPickup() {
+    g_defuserCallback = nullptr;
+    const bool removed = g_defuserTouch.remove();
+    if (removed) {
+        g_defuserPickupActive = false;
+        g_defuserOwner = nullptr;
+        g_consumedDefusers.clear();
+        MaybeUnregisterMapEnd();
+    }
+    return removed;
 }
 
 } // namespace
@@ -291,6 +377,25 @@ bool HasC4PlantBlockSupport() {
            ProbeSignature(g_plant.signature);
 }
 
+bool HasDefuserPickupAccessSupport() {
+    if (!HasHookImports() || !__s2sdk_GetEntityClassname || !__s2sdk_IsClientAlive ||
+        !__s2sdk_IsClientInGame || !__s2sdk_GetMaxClients || !__s2sdk_GetClientPawn ||
+        !__s2sdk_PlayerSlotToEntHandle || !__s2sdk_RemoveEntity || !EnsureEngine()) {
+        return false;
+    }
+    if (!ResolveSchemaField("CBaseEntity", "m_iTeamNum", sizeof(std::uint8_t), g_team) ||
+        !ResolveSchemaField("CBasePlayerPawn", "m_hController", sizeof(std::uint32_t), g_controller) ||
+        !ResolveSchemaField("CBasePlayerPawn", "m_pItemServices", sizeof(void*), g_itemServices) ||
+        !ResolveSchemaField("CCSPlayer_ItemServices", "m_bHasDefuser", sizeof(bool), g_hasDefuser)) {
+        return false;
+    }
+    void* const touch = ProbeSignature(g_defuserTouch.signature);
+    void* const give = ProbeSignature(SignatureKey{"FunRounds::GiveDefuser"});
+    if (!touch || !give) return false;
+    g_giveDefuser = reinterpret_cast<GiveDefuserFn>(give);
+    return true;
+}
+
 bool SetC4DefuseAccess(bool enabled) {
     if (!enabled) {
         return StopDefuse();
@@ -308,8 +413,7 @@ bool SetC4DefuseAccess(bool enabled) {
         g_select.install(Bool, {Pointer, Pointer, Pointer}) && g_begin.install(Void, {Pointer, Pointer}) &&
         g_selectCompare.set(true) && g_beginCompare.set(true)) {
         try {
-            s2sdk::OnMapEnd_Register(OnMapEnd);
-            g_mapEndRegistered = true;
+            EnsureMapEndRegistered();
         } catch (...) {
             (void)StopDefuse();
             return false;
@@ -336,16 +440,44 @@ bool SetC4PlantBlocked(bool blocked) {
     return g_plant.remove();
 }
 
+bool SetDefuserPickupAccess(bool enabled, DefuserPickupCallback callback) {
+    if (!enabled) {
+        if (g_defuserOwner && g_defuserOwner != callback) return false;
+        return StopDefuserPickup();
+    }
+    if (!callback || (g_defuserOwner && g_defuserOwner != callback)) return false;
+    if (g_defuserPickupActive) return g_defuserGameThread == std::this_thread::get_id();
+    if (!HasDefuserPickupAccessSupport()) return false;
+    g_defuserGameThread = std::this_thread::get_id();
+    if (!g_defuserTouch.install(UInt64, {Pointer, Pointer})) {
+        (void)StopDefuserPickup();
+        return false;
+    }
+    try {
+        EnsureMapEndRegistered();
+    } catch (...) {
+        (void)StopDefuserPickup();
+        return false;
+    }
+    g_defuserOwner = callback;
+    g_defuserCallback = callback;
+    g_defuserPickupActive = true;
+    return true;
+}
+
 bool ShutdownC4Access() noexcept {
     try {
         const bool plant = SetC4PlantBlocked(false);
         const bool defuse = StopDefuse();
-        if (plant && defuse) {
+        const bool pickup = StopDefuserPickup();
+        if (plant && defuse && pickup) {
             g_plantingTeams.clear();
+            g_consumedDefusers.clear();
+            g_giveDefuser = nullptr;
             g_selectCompare = {g_selectCompare.signature, g_selectCompare.widthKey};
             g_beginCompare = {g_beginCompare.signature, g_beginCompare.widthKey};
         }
-        return plant && defuse;
+        return plant && defuse && pickup;
     } catch (...) {
         return false;
     }
@@ -364,4 +496,11 @@ extern "C" PLUGIN_API bool SetC4DefuseAccess(bool enabled) {
 }
 extern "C" PLUGIN_API bool SetC4PlantBlocked(bool blocked) {
     try { return funrounds::native::detail::SetC4PlantBlocked(blocked); } catch (...) { return false; }
+}
+extern "C" PLUGIN_API bool HasDefuserPickupAccessSupport() {
+    try { return funrounds::native::detail::HasDefuserPickupAccessSupport(); } catch (...) { return false; }
+}
+extern "C" PLUGIN_API bool SetDefuserPickupAccess(bool enabled,
+                                                   funrounds::native::detail::DefuserPickupCallback callback) {
+    try { return funrounds::native::detail::SetDefuserPickupAccess(enabled, callback); } catch (...) { return false; }
 }
