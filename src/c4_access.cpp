@@ -23,6 +23,7 @@
 #include <plugin_export.h>
 #include <polyhook/polyhook.hpp>
 
+#include "c4_access_policy.hpp"
 #include "detour_slot.hpp"
 #include "engine.hpp"
 
@@ -41,6 +42,7 @@ struct Hook {
     SignatureKey signature;
     polyhook::CallbackType type;
     polyhook::CallbackHandler callback;
+    polyhook::CallbackHandler preCallback{};
     void* entry{};
     polyhook::HookHandle handle{};
 
@@ -48,12 +50,13 @@ struct Hook {
         void* const target = entry ? entry : ProbeSignature(signature);
         DetourSlot slot(entry, handle);
         return slot.Acquire(target, [&] { return polyhook::HookDetour(target, result, arguments, -1, signature.name().data()); }) &&
-               slot.Add(type, callback);
+               slot.Add(type, callback) &&
+               (!preCallback || slot.Add(Pre, preCallback));
     }
 
     bool remove() {
         DetourSlot slot(entry, handle);
-        return slot.Remove(type, callback) && slot.Release();
+        return (!preCallback || slot.Remove(Pre, preCallback)) && slot.Remove(type, callback) && slot.Release();
     }
 };
 
@@ -154,14 +157,17 @@ SchemaField g_owner{};
 SchemaField g_controller{};
 SchemaField g_itemServices{};
 SchemaField g_hasDefuser{};
+SchemaField g_mapHasBombTarget{};
 GiveDefuserFn g_giveDefuser{};
 bool g_plantBlocked{};
 std::unordered_map<std::int32_t, std::uint8_t> g_plantingTeams;
 std::unordered_set<std::int32_t> g_consumedDefusers;
 DefuserPickupCallback g_defuserOwner{};
 DefuserPickupCallback g_defuserCallback{};
+std::thread::id g_defuseGameThread{};
 std::thread::id g_defuserGameThread{};
 thread_local bool g_inDefuserPickup{};
+thread_local SelectBombTargetScope g_selectBombTarget{};
 
 std::uint8_t Team(const void* pawn) noexcept {
     return pawn ? *(static_cast<const std::uint8_t*>(pawn) + g_team.offset) : 0;
@@ -192,8 +198,54 @@ polyhook::ResultType CapturePlant(polyhook::HookHandle, Args args, std::int32_t,
     return Ignored;
 }
 
+polyhook::ResultType SelectPre(polyhook::HookHandle, Args args, std::int32_t,
+                               polyhook::ReturnHandle, polyhook::CallbackType) noexcept {
+    if (std::this_thread::get_id() != g_defuseGameThread) {
+        return Ignored;
+    }
+    try {
+        if (g_selectBombTarget.active) {
+            std::uint8_t ignored{};
+            (void)g_selectBombTarget.Enter(nullptr, ignored);
+            return Ignored;
+        }
+        if (g_plantingTeams.empty()) {
+            return Ignored;
+        }
+        auto* candidate = polyhook::GetArgument<void*>(args, 1);
+        void* const rules = s2sdk::GetGameRules();
+        if (!candidate || !rules) {
+            return Ignored;
+        }
+        std::uint8_t flag{};
+        std::memcpy(&flag, static_cast<const std::byte*>(rules) + g_mapHasBombTarget.offset, sizeof(flag));
+        if (flag != 0) {
+            return Ignored;
+        }
+        const auto handle = HandleFromEntity(candidate);
+        if (!g_plantingTeams.contains(handle) || s2sdk::GetEntityClassname(handle) != "planted_c4") {
+            return Ignored;
+        }
+        if (g_selectBombTarget.Enter(rules, flag)) {
+            constexpr std::uint8_t kOne = 1;
+            std::memcpy(static_cast<std::byte*>(rules) + g_mapHasBombTarget.offset, &kOne, sizeof(kOne));
+        }
+    } catch (...) {
+    }
+    return Ignored;
+}
+
 polyhook::ResultType SelectPost(polyhook::HookHandle, Args args, std::int32_t,
-                               polyhook::ReturnHandle result, polyhook::CallbackType) noexcept {
+                                polyhook::ReturnHandle result, polyhook::CallbackType) noexcept {
+    void* restoreRules{};
+    std::uint8_t restoreValue{};
+    try {
+        if (g_selectBombTarget.Leave(s2sdk::GetGameRules(), restoreRules, restoreValue)) {
+            std::memcpy(static_cast<std::byte*>(restoreRules) + g_mapHasBombTarget.offset, &restoreValue, sizeof(restoreValue));
+        }
+    } catch (...) {
+        g_selectBombTarget = {};
+    }
     try {
         if (!polyhook::GetReturn<bool>(result)) {
             return Ignored;
@@ -260,7 +312,7 @@ polyhook::ResultType DefuserTouchPost(polyhook::HookHandle, Args args, std::int3
         const auto defuserHandle = HandleFromEntity(defuser);
         if (defuserHandle == -1 || EntityFromHandle(defuserHandle) != defuser) return Ignored;
         if (g_consumedDefusers.contains(defuserHandle)) return Ignored;
-        if (s2sdk::GetEntityClassname(defuserHandle) != "item_defuser") return Ignored;
+        if (!IsDefuserEntityClassname(s2sdk::GetEntityClassname(defuserHandle))) return Ignored;
         std::int32_t slot{}, pawnHandle{}, controllerHandle{};
         if (!ResolvePlayerIdentity(other, g_controller, slot, pawnHandle, controllerHandle) ||
             !s2sdk::IsClientAlive(slot) || Team(other) == kCt) {
@@ -293,7 +345,7 @@ polyhook::ResultType DefuserTouchPost(polyhook::HookHandle, Args args, std::int3
 }
 
 Hook g_factory{SignatureKey{"FunRounds::C4Factory"}, Post, CapturePlant};
-Hook g_select{SignatureKey{"FunRounds::C4DefuseSelect"}, Post, SelectPost};
+Hook g_select{SignatureKey{"FunRounds::C4DefuseSelect"}, Post, SelectPost, SelectPre};
 Hook g_begin{SignatureKey{"FunRounds::C4DefuseBegin"}, Pre, BeginPre};
 Hook g_plant{SignatureKey{"FunRounds::C4Plant"}, Pre, PlantPre};
 Hook g_defuserTouch{SignatureKey{"FunRounds::DefuserTouch"}, Post, DefuserTouchPost};
@@ -330,6 +382,9 @@ bool HasHookImports() {
 }
 
 bool StopDefuse() {
+    if (g_selectBombTarget.active) {
+        return false; // Cannot detach while m_bMapHasBombTarget is temporarily swapped.
+    }
     const bool beginRestored = g_beginCompare.set(false);
     const bool selectRestored = g_selectCompare.set(false);
     if (!beginRestored || !selectRestored) {
@@ -363,8 +418,9 @@ bool StopDefuserPickup() {
 
 bool HasC4DefuseAccessSupport() {
     return HasHookImports() && __polyhook_GetReturnPointer && __polyhook_GetReturnBool &&
-           __s2sdk_GetEntityClassname && EnsureEngine() &&
+           __s2sdk_GetEntityClassname && __s2sdk_GetGameRules && EnsureEngine() &&
            ResolveSchemaField("CBaseEntity", "m_iTeamNum", sizeof(std::uint8_t), g_team) &&
+           ResolveSchemaField("CCSGameRules", "m_bMapHasBombTarget", sizeof(std::uint8_t), g_mapHasBombTarget) &&
            g_selectCompare.resolve(g_team) && g_beginCompare.resolve(g_team) &&
            ProbeSignature(g_factory.signature) &&
            ProbeSignature(g_select.signature) &&
@@ -409,6 +465,7 @@ bool SetC4DefuseAccess(bool enabled) {
     // SysV passes each Vector in an SSE eightbyte plus a float.
     const plg::vector factoryArgs{Pointer, Pointer, Double, Float, Double, Float};
 #endif
+    g_defuseGameThread = std::this_thread::get_id();
     if (HasC4DefuseAccessSupport() && g_factory.install(Pointer, factoryArgs) &&
         g_select.install(Bool, {Pointer, Pointer, Pointer}) && g_begin.install(Void, {Pointer, Pointer}) &&
         g_selectCompare.set(true) && g_beginCompare.set(true)) {
