@@ -394,6 +394,17 @@ extern "C" PLUGIN_API bool SetEntityGlow(std::int32_t entityHandle, bool enabled
         if (!entity || HandleFromEntity(entity) != entityHandle) {
             return false;
         }
+        bool isModelEntity = false;
+        for (auto* cls = reinterpret_cast<CEntityInstance*>(entity)->Schema_DynamicBinding().Get();
+             cls != nullptr; cls = cls->GetParent()) {
+            if (cls->m_pszName && std::string_view(cls->m_pszName) == "CBaseModelEntity") {
+                isModelEntity = true;
+                break;
+            }
+        }
+        if (!isModelEntity) {
+            return false;
+        }
 
         auto* glow = entity + g_glowSchema.mGlow.offset;
         const std::uint8_t r = static_cast<std::uint8_t>(rgba & 0xFFu);

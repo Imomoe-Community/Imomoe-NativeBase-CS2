@@ -489,14 +489,22 @@ bool SetGrenadeDetonationHold(std::int32_t projectileHandle, std::int32_t value,
 }
 
 bool ShutdownStandardGrenades() noexcept {
+    bool clean = true;
     while (!g_held.empty()) {
         const auto hold = g_held.back();
-        if (!SetGrenadeDetonationHold(hold.identity.handle, static_cast<std::int32_t>(hold.kind), 0)) return false;
+        const auto before = g_held.size();
+        if (!SetGrenadeDetonationHold(hold.identity.handle, static_cast<std::int32_t>(hold.kind), 0)) {
+            clean = false;
+        }
+        if (g_held.size() == before) {
+            g_held.pop_back();
+        }
     }
     // A failed detach retains hook identity and pending handles for cleanup retry.
-    bool clean = true;
     for (auto& hook : g_hooks) clean = RemoveHook(hook) && clean;
-    if (!clean || !UnregisterMapEndCallback()) return false;
+    const bool callbackClean = UnregisterMapEndCallback();
+    clean = callbackClean && clean;
+    if (!clean) return false;
     g_pending.clear();
     g_failureLogged = {};
     return true;

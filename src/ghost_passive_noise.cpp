@@ -66,8 +66,14 @@ class ActiveCallback final {
 public:
     ActiveCallback() noexcept { g_activeCallbacks.fetch_add(1, std::memory_order_acq_rel); }
     ~ActiveCallback() {
-        g_activeCallbacks.fetch_sub(1, std::memory_order_acq_rel);
-        g_quiescenceCondition.notify_all();
+        if (g_activeCallbacks.fetch_sub(1, std::memory_order_acq_rel) == 1) {
+            try {
+                std::lock_guard lock(g_quiescenceMutex);
+                g_quiescenceCondition.notify_all();
+            } catch (...) {
+                g_quiescenceCondition.notify_all();
+            }
+        }
     }
 };
 

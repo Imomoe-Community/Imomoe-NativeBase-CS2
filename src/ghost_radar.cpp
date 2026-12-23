@@ -162,8 +162,14 @@ public:
     }
 
     ~ActiveCallback() {
-        count_.fetch_sub(1, std::memory_order_acq_rel);
-        g_quiescenceCondition.notify_all();
+        if (count_.fetch_sub(1, std::memory_order_acq_rel) == 1) {
+            try {
+                std::lock_guard lock(g_quiescenceMutex);
+                g_quiescenceCondition.notify_all();
+            } catch (...) {
+                g_quiescenceCondition.notify_all();
+            }
+        }
     }
 
 private:
@@ -189,7 +195,14 @@ void LeaveSendInvocation() noexcept {
     --g_sendCallDepth;
     if (g_sendCallDepth == 0) {
         g_sendGate.LeaveRoot();
-        g_quiescenceCondition.notify_all();
+        if (g_sendGate.ActiveRoots() == 0) {
+            try {
+                std::lock_guard lock(g_quiescenceMutex);
+                g_quiescenceCondition.notify_all();
+            } catch (...) {
+                g_quiescenceCondition.notify_all();
+            }
+        }
     }
 }
 

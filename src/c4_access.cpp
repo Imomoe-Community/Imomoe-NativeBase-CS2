@@ -403,6 +403,9 @@ bool StopDefuse() {
 }
 
 bool StopDefuserPickup() {
+    if (g_inDefuserPickup) {
+        return false;
+    }
     g_defuserCallback = nullptr;
     const bool removed = g_defuserTouch.remove();
     if (removed) {
@@ -503,7 +506,11 @@ bool SetDefuserPickupAccess(bool enabled, DefuserPickupCallback callback) {
         return StopDefuserPickup();
     }
     if (!callback || (g_defuserOwner && g_defuserOwner != callback)) return false;
-    if (g_defuserPickupActive) return g_defuserGameThread == std::this_thread::get_id();
+    if (g_defuserPickupActive) {
+        if (g_defuserGameThread != std::this_thread::get_id()) return false;
+        g_defuserCallback = callback;
+        return true;
+    }
     if (!HasDefuserPickupAccessSupport()) return false;
     g_defuserGameThread = std::this_thread::get_id();
     if (!g_defuserTouch.install(UInt64, {Pointer, Pointer})) {

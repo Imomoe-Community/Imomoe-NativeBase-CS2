@@ -251,6 +251,33 @@ int main() {
     Check(CreateGrenadeDud(static_cast<int>(grenade::Kind::Smoke), pos) == -1,
           "zero definition from economy must fail closed after shutdown cleared cache");
     Check(g_defLookups["weapon_smokegrenade"] == 2, "shutdown must clear grenade definition cache");
-    Check(ShutdownWorldItem(), "final ShutdownWorldItem failed");
+
+    // ShutdownWorldItem still unhooks FireBullets user message if bullet_impact unhook fails,
+    // and treats EventHookError::NotActive as clean.
+    static int g_unhookEventCalls{};
+    static int g_unhookMessageCalls{};
+    static s2sdk::EventHookError g_unhookEventResult = s2sdk::EventHookError::Okay;
+    __s2sdk_UnhookEvent = [](const plg::string&, s2sdk::EventCallback, s2sdk::HookMode) {
+        ++g_unhookEventCalls;
+        return g_unhookEventResult;
+    };
+    __s2sdk_UnhookUserMessage = [](std::int16_t, s2sdk::UserMessageCallback, s2sdk::HookMode) {
+        ++g_unhookMessageCalls;
+        return true;
+    };
+    g_impactHooked = true;
+    g_fireBulletsMessage = 452;
+    g_unhookEventResult = s2sdk::EventHookError::NotActive;
+    Check(ShutdownWorldItem(), "EventHookError::NotActive must be treated as clean");
+    Check(g_unhookEventCalls == 1 && g_unhookMessageCalls == 1 && g_fireBulletsMessage == 0,
+          "NotActive shutdown must unhook both event and user message");
+
+    SeedResolvedItem();
+    g_impactHooked = true;
+    g_fireBulletsMessage = 452;
+    g_unhookEventResult = s2sdk::EventHookError::InvalidEvent;
+    Check(!ShutdownWorldItem(), "failed UnhookEvent must report unclean shutdown");
+    Check(g_unhookEventCalls == 2 && g_unhookMessageCalls == 2 && g_fireBulletsMessage == 0,
+          "failed UnhookEvent must still unhook FireBullets user message");
     return 0;
 }

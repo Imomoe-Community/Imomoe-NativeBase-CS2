@@ -203,7 +203,10 @@ bool ReleaseDetoursIfUnused() noexcept {
     if (g_state.callback || g_state.spreadCallback) return true;
     if (g_frame.busy()) return false;
     const auto remove = [](DetourSlot slot) {
-        return slot.Remove(Phase::Pre, FireScope) && slot.Remove(Phase::Post, FireScope) && slot.Release();
+        const bool pre = slot.Remove(Phase::Pre, FireScope);
+        const bool post = slot.Remove(Phase::Post, FireScope);
+        const bool released = slot.Release();
+        return pre && post && released;
     };
     const bool shotgunClean = remove(g_state.shotgun.slot());
     return remove(g_state.gun.slot()) && shotgunClean;

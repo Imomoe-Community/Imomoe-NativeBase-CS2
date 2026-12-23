@@ -558,18 +558,22 @@ polyhook::ResultType BigHeadResetPost(polyhook::HookHandle,
 
 bool ShutdownBigHead() noexcept {
     try {
+        bool targetsClean = true;
         while (!g_targets.empty()) {
             const auto pawnHandle = g_targets.front().pawnHandle;
             const auto before = g_targets.size();
-            if (!ClearTarget(pawnHandle) || g_targets.size() == before) {
-                return false;
+            if (!ClearTarget(pawnHandle)) {
+                targetsClean = false;
+            }
+            if (g_targets.size() == before) {
+                g_targets.erase(g_targets.begin());
             }
         }
 
         const bool bitClean = RestoreMutatorBit();
         const bool hookClean = DetachResetHook();
-        const bool callbackClean = bitClean && UnregisterMapEndCallback();
-        if (!bitClean || !hookClean || !callbackClean) {
+        const bool callbackClean = UnregisterMapEndCallback();
+        if (!targetsClean || !bitClean || !hookClean || !callbackClean) {
             return false;
         }
         g_layout = {};

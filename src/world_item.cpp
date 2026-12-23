@@ -385,19 +385,22 @@ bool FireStockShot(std::int32_t shooter, std::uint16_t definition) {
 
 bool ShutdownWorldItem() noexcept {
     try {
+        bool impactClean = true;
         if (g_impactHooked) {
-            if (s2sdk::UnhookEvent("bullet_impact", RecordStockImpact, s2sdk::HookMode::Post) != s2sdk::EventHookError::Okay)
-                return false;
+            const auto err = s2sdk::UnhookEvent("bullet_impact", RecordStockImpact, s2sdk::HookMode::Post);
+            impactClean = err == s2sdk::EventHookError::Okay || err == s2sdk::EventHookError::NotActive;
         }
         g_impactHooked = false;
         g_effectTables = nullptr;
         g_effectEvents = nullptr;
         g_effectMessage = nullptr;
-        if (g_fireBulletsMessage && !s2sdk::UnhookUserMessage(g_fireBulletsMessage, BlockTemporaryShotMessage, s2sdk::HookMode::Pre))
-            return false;
-        g_fireBulletsMessage = 0;
+        bool messageClean = true;
+        if (g_fireBulletsMessage) {
+            messageClean = s2sdk::UnhookUserMessage(g_fireBulletsMessage, BlockTemporaryShotMessage, s2sdk::HookMode::Pre);
+            g_fireBulletsMessage = 0;
+        }
         g_item = {};
-        return true;
+        return impactClean && messageClean;
     } catch (...) {
         return false;
     }

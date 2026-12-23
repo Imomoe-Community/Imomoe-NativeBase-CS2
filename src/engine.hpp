@@ -21,6 +21,11 @@ struct SchemaField {
     std::size_t size;
 };
 
+inline constexpr std::uint64_t kInvalidConVar = 0xFFFFFFFFULL;
+constexpr bool IsValidConVar(std::uint64_t handle) noexcept {
+    return (handle & 0xFFFFu) != 0xFFFFu;
+}
+
 bool EnsureEngine();
 void ShutdownEngine() noexcept;
 

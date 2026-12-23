@@ -30,7 +30,7 @@ const plg::string kOwner{"m_hOwnerEntity"};
 const plg::string kController{"m_hController"};
 
 void* g_judge{};
-std::uint64_t g_ffa{};
+std::uint64_t g_ffa{kInvalidConVar};
 void* g_entry{};
 polyhook::HookHandle g_hook{};
 bool g_attempted{};
@@ -61,7 +61,10 @@ bool Resolve() {
         !ResolveSchemaHandle(kEntity.c_str(), kOwner.c_str()) ||
         !ResolveSchemaHandle(kPawn.c_str(), kController.c_str())) return false;
     g_ffa = s2sdk::FindConVar("mp_teammates_are_enemies");
-    if (!g_ffa) return false;
+    if (!IsValidConVar(g_ffa)) {
+        g_ffa = kInvalidConVar;
+        return false;
+    }
     g_judge = ProbeSignature(kJudge);
     return g_judge != nullptr;
 }
