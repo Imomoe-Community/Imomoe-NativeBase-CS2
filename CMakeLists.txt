@@ -27,7 +27,8 @@ if(FUNROUNDS_NATIVE_BOUNDARY_TESTS_ONLY OR FUNROUNDS_NATIVE_BUILD_TESTS)
                           ghost_visibility_policy_test ghost_radar_policy_test bighead_policy_test
                           detour_slot_test standard_grenade_policy_test hud_lease_test custom_hud_menu_test
                           silhouette_glow_policy_test assist_command_policy_test player_convar_policy_test
-                          weapon_vdata_policy_test player_faction_policy_test c4_access_policy_test)
+                          weapon_vdata_policy_test player_faction_policy_test c4_access_policy_test
+                          world_item_policy_test)
         add_executable(${test} "${CMAKE_CURRENT_SOURCE_DIR}/tests/${test}.cpp")
         target_include_directories(${test} PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
         target_compile_features(${test} PRIVATE cxx_std_23)
@@ -274,7 +275,7 @@ endif()
 
 if(FUNROUNDS_NATIVE_BUILD_TESTS)
     foreach(test IN ITEMS interaction_owner_test private_volume_test custom_hud_menu_backend_test
-                          ground_reverse_hook_test touch_hook_test command_assist_hook_test)
+                          ground_reverse_hook_test touch_hook_test command_assist_hook_test world_item_test)
         add_executable(${test}
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/${test}.cpp"
             "${FUNROUNDS_PLUGIFY_INCLUDE_DIR}/polyhook/polyhook.cpp"

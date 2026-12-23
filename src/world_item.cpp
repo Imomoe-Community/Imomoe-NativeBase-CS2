@@ -26,14 +26,15 @@
 
 #include "engine.hpp"
 #include "entity_handle.hpp"
+#include "firearm_types.hpp"
 #include "movement_trace.hpp"
 #include "standard_grenade_policy.hpp"
 #include "target_attack.hpp"
+#include "world_item_policy.hpp"
 
 namespace funrounds::native::detail {
 namespace {
 
-using s2sdk::WeaponDefIndex;
 constexpr std::int32_t kInvalid = -1;
 using Economy = void* (*)();
 using Factory = void* (*)(void*, std::uint32_t, const Vector&, const QAngle&);
@@ -44,6 +45,12 @@ struct WorldItem {
     void* economy{};
     PrimeAmmo primeAmmo{};
     int primaryAttackSlot{-1};
+    SchemaField weaponType{};
+    std::uint32_t knifeType{};
+    std::uint32_t grenadeType{};
+    FirearmTypes firearms{};
+    bool firearmsReady{};
+    std::array<std::uint16_t, kGrenadeKindCount> grenadeDefinitions{};
 } g_item;
 
 // WeaponSound_t::WEAPON_SOUND_SINGLE in the stock weapon VData sound map.
@@ -218,10 +225,26 @@ Economy DecodeWorldItemEconomy(const void* callerAddress) noexcept {
     return reinterpret_cast<Economy>(const_cast<std::byte*>(target));
 }
 
+bool ReadWeaponType(std::int32_t weaponHandle, std::uint32_t& outType) noexcept {
+    const auto* vdata = static_cast<const std::byte*>(s2sdk::GetWeaponVData(weaponHandle));
+    if (!vdata) return false;
+    std::memcpy(&outType, vdata + g_item.weaponType.offset, sizeof(outType));
+    return true;
+}
+
 bool ResolveWorldItem(bool withGrenadeAmmo) {
     if (!g_item.create) {
-        if (!__s2sdk_GetGameConfigSignature || !__s2sdk_GetWeaponItemDefinition || !__s2sdk_GetEntityClassname ||
-            !__s2sdk_GetEntityOwner || !__s2sdk_RemoveEntity || !EnsureEngine()) {
+        if (!__s2sdk_GetGameConfigSignature || !__s2sdk_GetWeaponItemDefinition || !__s2sdk_GetWeaponVData ||
+            !__s2sdk_GetItemDefinitionByName || !__s2sdk_GetItemDefinitionClassName ||
+            !__s2sdk_GetEntityClassname || !__s2sdk_GetEntityOwner || !__s2sdk_RemoveEntity || !EnsureEngine()) {
+            return false;
+        }
+        SchemaField weaponType{};
+        std::uint32_t knifeType{};
+        std::uint32_t grenadeType{};
+        if (!ResolveSchemaField("CCSWeaponBaseVData", "m_WeaponType", sizeof(std::uint32_t), weaponType) ||
+            !ResolveWeaponType("WEAPONTYPE_KNIFE", knifeType) ||
+            !ResolveWeaponType("WEAPONTYPE_GRENADE", grenadeType)) {
             return false;
         }
         constexpr auto kEconomyKey = SignatureKey{"FunRounds::WorldItemEconomy"};
@@ -233,8 +256,12 @@ bool ResolveWorldItem(bool withGrenadeAmmo) {
             InvalidGamedata(kEconomyKey.name());
             return false;
         }
-        g_item.economy = economy();
-        if (!g_item.economy) return false;
+        void* const economyInstance = economy();
+        if (!economyInstance) return false;
+        g_item.weaponType = weaponType;
+        g_item.knifeType = knifeType;
+        g_item.grenadeType = grenadeType;
+        g_item.economy = economyInstance;
         g_item.create = create;
     }
     if (withGrenadeAmmo && !g_item.primeAmmo) {
@@ -243,21 +270,40 @@ bool ResolveWorldItem(bool withGrenadeAmmo) {
     return !withGrenadeAmmo || g_item.primeAmmo;
 }
 
-std::int32_t SpawnWorldItem(WeaponDefIndex definition, const plg::vec3& position, std::string_view grenadeClass) {
+std::uint16_t ResolveGrenadeDefinition(grenade::Kind kind) {
+    const auto index = GrenadeKindIndex(kind);
+    if (index >= g_item.grenadeDefinitions.size()) return 0;
+    if (g_item.grenadeDefinitions[index] != 0) return g_item.grenadeDefinitions[index];
+    const auto weaponClass = grenade::WeaponClass(kind);
+    if (weaponClass.empty() || !__s2sdk_GetItemDefinitionByName) return 0;
+    const auto definition = s2sdk::GetItemDefinitionByName(plg::string(weaponClass.data(), weaponClass.size()));
+    if (definition != 0) g_item.grenadeDefinitions[index] = definition;
+    return definition;
+}
+
+std::int32_t SpawnWorldItem(std::uint16_t definition, const plg::vec3& position, std::string_view grenadeClass) {
     const bool primeGrenadeAmmo = !grenadeClass.empty();
-    if (!std::isfinite(position.x) || !std::isfinite(position.y) || !std::isfinite(position.z) ||
+    if (definition == 0 || !std::isfinite(position.x) || !std::isfinite(position.y) || !std::isfinite(position.z) ||
         !ResolveWorldItem(primeGrenadeAmmo)) {
+        return kInvalid;
+    }
+    const auto econName = s2sdk::GetItemDefinitionClassName(definition);
+    if (!MatchesWorldItemDefinition(definition, {econName.data(), econName.size()}, primeGrenadeAmmo, grenadeClass)) {
         return kInvalid;
     }
     // Stock grenade-drop split uses this ownerless econ factory, not a
     // naked entity + DispatchSpawn (weapon Spawn needs initialized VData).
-    auto* item = g_item.create(g_item.economy, static_cast<std::uint16_t>(definition), Vector{position.x, position.y, position.z}, QAngle{});
+    auto* item = g_item.create(g_item.economy, definition, Vector{position.x, position.y, position.z}, QAngle{});
     const auto handle = HandleFromEntity(item);
     if (handle == kInvalid) return kInvalid;
     const auto name = s2sdk::GetEntityClassname(handle);
     const std::string_view classname{name.data(), name.size()};
-    const bool expectedClass = primeGrenadeAmmo ? classname == grenadeClass : classname == "weapon_knife" || classname == "weapon_knife_t";
-    if (!expectedClass || s2sdk::GetEntityOwner(handle) != kInvalid || s2sdk::GetWeaponItemDefinition(handle) != definition) {
+    std::uint32_t weaponType{};
+    if (!ReadWeaponType(handle, weaponType) ||
+        !MatchesSpawnedWorldItem(classname, weaponType, primeGrenadeAmmo, grenadeClass,
+                                 g_item.knifeType, g_item.grenadeType) ||
+        s2sdk::GetEntityOwner(handle) != kInvalid ||
+        static_cast<std::uint16_t>(s2sdk::GetWeaponItemDefinition(handle)) != definition) {
         s2sdk::RemoveEntity(handle);
         return kInvalid;
     }
@@ -267,8 +313,9 @@ std::int32_t SpawnWorldItem(WeaponDefIndex definition, const plg::vec3& position
 
 bool ResolveNativeWeaponShot() {
     if (!__s2sdk_GetGameConfigOffset || !__s2sdk_GetEntityAbsOrigin || !__s2sdk_GetEntityEyeAngles ||
-        !__s2sdk_GetWeaponType || !__s2sdk_SetEntityOwner ||
-        !__s2sdk_GetEntSchema2 || !ResolveWorldItem(false)) return false;
+        !__s2sdk_SetEntityOwner || !__s2sdk_GetEntSchema2 || !ResolveWorldItem(false)) return false;
+    if (!g_item.firearmsReady) g_item.firearmsReady = g_item.firearms.resolve();
+    if (!g_item.firearmsReady) return false;
     if (g_item.primaryAttackSlot < 0)
         g_item.primaryAttackSlot = ProbeOffset(OffsetKey{"FunRounds::WeaponPrimaryAttackSlot"});
     if (g_item.primaryAttackSlot < 0 || !ResolveShotBroadcast()) return false;
@@ -276,32 +323,17 @@ bool ResolveNativeWeaponShot() {
     return true;
 }
 
-bool IsHitscanWeapon(s2sdk::CSWeaponType type) noexcept {
-    using enum s2sdk::CSWeaponType;
-    switch (type) {
-        case Pistol:
-        case SubmachineGun:
-        case Rifle:
-        case Shotgun:
-        case SniperRifle:
-        case MachineGun:
-            return true;
-        default:
-            return false;
-    }
-}
-
-bool FireStockShot(std::int32_t shooter, WeaponDefIndex definition) {
+bool FireStockShot(std::int32_t shooter, std::uint16_t definition) {
     const auto slot = NativeWeaponCommandSlot(shooter);
     if (slot < 0 || g_stockShot || !ResolveNativeWeaponShot() || !IsPlayerPawn(shooter)) return false;
-    if (definition == WeaponDefIndex::Invalid) return false;
+    if (definition == 0) return false;
     auto* pawn = EntityFromHandle(shooter);
     if (!pawn || s2sdk::GetEntSchema2(pawn, "CBaseEntity", "m_lifeState", 0) != 0 ||
         s2sdk::GetEntSchema2(pawn, "CBaseEntity", "m_iHealth", 0) <= 0) return false;
 
     const auto position = s2sdk::GetEntityAbsOrigin(shooter);
     const auto angles = s2sdk::GetEntityEyeAngles(shooter);
-    auto* weapon = g_item.create(g_item.economy, static_cast<std::uint16_t>(definition),
+    auto* weapon = g_item.create(g_item.economy, definition,
         Vector{position.x, position.y, position.z}, QAngle{angles.x, angles.y, angles.z});
     const auto handle = HandleFromEntity(weapon);
     if (handle == kInvalid) return false;
@@ -311,8 +343,10 @@ bool FireStockShot(std::int32_t shooter, WeaponDefIndex definition) {
     } retire{handle};
 
     const auto classname = s2sdk::GetEntityClassname(handle);
+    std::uint32_t weaponType{};
     if (!std::string_view{classname.data(), classname.size()}.starts_with("weapon_") ||
-        s2sdk::GetWeaponItemDefinition(handle) != definition || !IsHitscanWeapon(s2sdk::GetWeaponType(handle))) return false;
+        static_cast<std::uint16_t>(s2sdk::GetWeaponItemDefinition(handle)) != definition ||
+        !ReadWeaponType(handle, weaponType) || !g_item.firearms.contains(weaponType)) return false;
     const auto clip = [weapon] { return s2sdk::GetEntSchema2(weapon, "CBasePlayerWeapon", "m_iClip1", 0); };
     const auto before = clip();
     if (before <= 0) return false;
@@ -345,19 +379,6 @@ bool FireStockShot(std::int32_t shooter, WeaponDefIndex definition) {
         ShowStockWallContacts(shooter, broadcast);
     }
     return true;
-}
-
-WeaponDefIndex GrenadeDefinition(grenade::Kind kind) noexcept {
-    using grenade::Kind;
-    switch (kind) {
-        case Kind::He: return WeaponDefIndex::HEGrenade;
-        case Kind::Flash: return WeaponDefIndex::Flashbang;
-        case Kind::Smoke: return WeaponDefIndex::SmokeGrenade;
-        case Kind::Decoy: return WeaponDefIndex::Decoy;
-        case Kind::Molotov: return WeaponDefIndex::Molotov;
-        case Kind::Incendiary: return WeaponDefIndex::IncGrenade;
-    }
-    return WeaponDefIndex::Invalid;
 }
 
 } // namespace
@@ -396,16 +417,13 @@ extern "C" PLUGIN_API std::int32_t CreateWorldItem(std::uint16_t definition, con
     using namespace funrounds::native;
     using namespace funrounds::native::detail;
     try {
-        const auto item = static_cast<WeaponDefIndex>(definition);
         if (primeGrenadeAmmo) {
-            if (item != WeaponDefIndex::HEGrenade) return kInvalid;
-            return SpawnWorldItem(item, position, grenade::WeaponClass(grenade::Kind::He));
+            if (!ResolveWorldItem(true)) return kInvalid;
+            const auto heDefinition = ResolveGrenadeDefinition(grenade::Kind::He);
+            if (heDefinition == 0 || definition != heDefinition) return kInvalid;
+            return SpawnWorldItem(definition, position, grenade::WeaponClass(grenade::Kind::He));
         }
-        if (item != WeaponDefIndex::Knife && item != WeaponDefIndex::KnifeT &&
-            (item < WeaponDefIndex::Bayonet || item > WeaponDefIndex::KnifeKukri)) {
-            return kInvalid;
-        }
-        return SpawnWorldItem(item, position, {});
+        return SpawnWorldItem(definition, position, {});
     } catch (...) {
         return kInvalid;
     }
@@ -415,9 +433,11 @@ extern "C" PLUGIN_API std::int32_t CreateGrenadeDud(std::int32_t value, const pl
     using namespace funrounds::native;
     using namespace funrounds::native::detail;
     try {
-        if (!grenade::ValidKind(value)) return kInvalid;
+        if (!grenade::ValidKind(value) || !ResolveWorldItem(true)) return kInvalid;
         const auto kind = static_cast<grenade::Kind>(value);
-        return SpawnWorldItem(GrenadeDefinition(kind), position, grenade::WeaponClass(kind));
+        const auto definition = ResolveGrenadeDefinition(kind);
+        if (definition == 0) return kInvalid;
+        return SpawnWorldItem(definition, position, grenade::WeaponClass(kind));
     } catch (...) {
         return kInvalid;
     }
@@ -433,7 +453,7 @@ extern "C" PLUGIN_API bool HasNativeWeaponShotSupport() noexcept {
 
 extern "C" PLUGIN_API bool FireNativeWeaponShot(std::int32_t shooter, std::uint16_t definition) noexcept {
     try {
-        return funrounds::native::detail::FireStockShot(shooter, static_cast<s2sdk::WeaponDefIndex>(definition));
+        return funrounds::native::detail::FireStockShot(shooter, definition);
     } catch (...) {
         return false;
     }
