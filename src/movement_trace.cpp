@@ -331,15 +331,41 @@ bool TracePlayerMovementHullImpl(std::int32_t pawnHandle,
 
 } // namespace
 
-bool TraceWorldShotContact(std::int32_t shooter, const Vector& muzzle, const Vector& position,
-                           WorldShotContact& contact) noexcept {
-    if (!Finite(muzzle) || !Finite(position)) return false;
+enum class WorldShotContactStatus : std::uint8_t {
+    Unavailable,
+    Miss,
+    Hit,
+};
+
+void InitializeWorldShotMiss(const Vector& position,
+                             bool& outHit,
+                             Vector& outEndPos,
+                             Vector& outNormal,
+                             std::uint32_t& outSurface,
+                             std::int32_t& outEntity) noexcept {
+    outHit = false;
+    outEndPos = position;
+    outNormal.Init(0.0F, 0.0F, 0.0F);
+    outSurface = 0U;
+    outEntity = kInvalidHandle;
+}
+
+WorldShotContactStatus TraceWorldShotContactStatus(std::int32_t shooter, const Vector& muzzle, const Vector& position,
+                                                   WorldShotContact& contact) noexcept {
+    if (!EnsureEngine() || shooter == kInvalidHandle || !__s2sdk_EntHandleToEntPointer ||
+        !__s2sdk_EntPointerToEntHandle || !Finite(muzzle) || !Finite(position)) {
+        return WorldShotContactStatus::Unavailable;
+    }
     const auto direction = position - muzzle;
     const auto distance = direction.Length();
-    if (!std::isfinite(distance) || distance <= 0.0f) return false;
+    if (!std::isfinite(distance) || distance <= 0.0f) {
+        return WorldShotContactStatus::Unavailable;
+    }
     const Query query = ResolveQuery();
     auto* const pawn = static_cast<CEntityInstance*>(EntityFromHandle(shooter));
-    if (!query || !pawn) return false;
+    if (!query || !pawn) {
+        return WorldShotContactStatus::Unavailable;
+    }
 
     // Recover material and normal locally around this authoritative bullet_impact,
     // not from another bullet simulation (including penetration and damage).
@@ -354,13 +380,26 @@ bool TraceWorldShotContact(std::int32_t shooter, const Vector& muzzle, const Vec
     const Ray_t ray{};
     CGameTrace trace{};
     (void)query.call(query.receiver, ray, start, position + span, &filter, &trace);
+    if (!Finite(trace.m_vEndPos) || !Finite(trace.m_vHitNormal)) {
+        return WorldShotContactStatus::Unavailable;
+    }
     if (!trace.DidHit() || trace.m_bStartInSolid || !trace.m_pEnt || !trace.m_pSurfaceProperties ||
         trace.m_pEnt->GetRefEHandle().GetEntryIndex() != 0 ||
-        !Finite(trace.m_vEndPos) || (trace.m_vEndPos - position).LengthSqr() > 0.25f ||
-        !Finite(trace.m_vHitNormal) || trace.m_vHitNormal.LengthSqr() == 0.0f) return false;
-    contact = {position, start, trace.m_vHitNormal, trace.m_pSurfaceProperties->m_nameHash,
-               HandleFromEntity(trace.m_pEnt)};
-    return contact.entity != kInvalidHandle;
+        (trace.m_vEndPos - position).LengthSqr() > 0.25f ||
+        trace.m_vHitNormal.LengthSqr() == 0.0f) {
+        return WorldShotContactStatus::Miss;
+    }
+    const std::int32_t entity = HandleFromEntity(trace.m_pEnt);
+    if (entity == kInvalidHandle) {
+        return WorldShotContactStatus::Unavailable;
+    }
+    contact = {position, start, trace.m_vHitNormal, trace.m_pSurfaceProperties->m_nameHash, entity};
+    return WorldShotContactStatus::Hit;
+}
+
+bool TraceWorldShotContact(std::int32_t shooter, const Vector& muzzle, const Vector& position,
+                           WorldShotContact& contact) noexcept {
+    return TraceWorldShotContactStatus(shooter, muzzle, position, contact) == WorldShotContactStatus::Hit;
 }
 
 void ResetMovementTraceMetadata() noexcept {
@@ -398,6 +437,48 @@ extern "C" PLUGIN_API bool TracePlayerMovementHull(std::int32_t pawnHandle,
     } catch (...) {
         funrounds::native::detail::InitializeMiss(end, outPosition, outFraction, outHit, outEntityHandle,
                                                   outStartSolid, outNormal);
+        return false;
+    }
+}
+
+extern "C" PLUGIN_API bool HasWorldShotContactSupport() {
+    try {
+        return funrounds::native::detail::EnsureEngine() &&
+               __s2sdk_EntHandleToEntPointer &&
+               __s2sdk_EntPointerToEntHandle &&
+               static_cast<bool>(funrounds::native::detail::ResolveQuery());
+    } catch (...) {
+        return false;
+    }
+}
+
+extern "C" PLUGIN_API bool TraceWorldShotContact(std::int32_t shooter,
+                                                 const Vector& muzzle,
+                                                 const Vector& position,
+                                                 bool& outHit,
+                                                 Vector& outEndPos,
+                                                 Vector& outNormal,
+                                                 std::uint32_t& outSurface,
+                                                 std::int32_t& outEntity) {
+    try {
+        funrounds::native::detail::InitializeWorldShotMiss(position, outHit, outEndPos, outNormal, outSurface, outEntity);
+        funrounds::native::detail::WorldShotContact contact{};
+        switch (funrounds::native::detail::TraceWorldShotContactStatus(shooter, muzzle, position, contact)) {
+        case funrounds::native::detail::WorldShotContactStatus::Hit:
+            outHit = true;
+            outEndPos = contact.position;
+            outNormal = contact.normal;
+            outSurface = contact.surface;
+            outEntity = contact.entity;
+            return true;
+        case funrounds::native::detail::WorldShotContactStatus::Miss:
+            return true;
+        case funrounds::native::detail::WorldShotContactStatus::Unavailable:
+            return false;
+        }
+        return false;
+    } catch (...) {
+        funrounds::native::detail::InitializeWorldShotMiss(position, outHit, outEndPos, outNormal, outSurface, outEntity);
         return false;
     }
 }

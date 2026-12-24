@@ -804,6 +804,31 @@
       "retType": { "type": "bool" }
     },
     {
+      "name": "HasWorldShotContactSupport",
+      "funcName": "HasWorldShotContactSupport",
+      "group": "WorldTrace",
+      "description": "On the game thread, checks whether world brush shot-contact recovery and entity handle bridges are available.",
+      "paramTypes": [],
+      "retType": { "type": "bool" }
+    },
+    {
+      "name": "TraceWorldShotContact",
+      "funcName": "TraceWorldShotContact",
+      "group": "WorldTrace",
+      "description": "On the game thread, recovers world brush surface material and hit normal locally around an authoritative bullet_impact point while ignoring one exact shooter handle. Returns true only after finite trace outputs are validated; a non-world hit or rejected contact returns true with outHit=false and outEntity=-1. Failure returns false with deterministic miss outputs. It never passes engine pointers across this provider boundary.",
+      "paramTypes": [
+        { "name": "shooter", "type": "int32", "ref": false },
+        { "name": "muzzle", "type": "vec3", "ref": false },
+        { "name": "position", "type": "vec3", "ref": false },
+        { "name": "outHit", "type": "bool", "ref": true },
+        { "name": "outEndPos", "type": "vec3", "ref": true },
+        { "name": "outNormal", "type": "vec3", "ref": true },
+        { "name": "outSurface", "type": "uint32", "ref": true },
+        { "name": "outEntity", "type": "int32", "ref": true }
+      ],
+      "retType": { "type": "bool" }
+    },
+    {
       "name": "HasPlayerRandomSpawnPointSupport",
       "funcName": "HasPlayerRandomSpawnPointSupport",
       "group": "RandomSpawn",

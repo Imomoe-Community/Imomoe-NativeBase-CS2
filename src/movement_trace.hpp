@@ -40,3 +40,18 @@ extern "C" PLUGIN_API bool TracePlayerMovementHull(std::int32_t pawnHandle,
                                                    std::int32_t& outEntityHandle,
                                                    bool& outStartSolid,
                                                    Vector& outNormal);
+
+// Game-thread-only world brush shot-contact recovery around an authoritative
+// bullet_impact point. A true return means a finite query completed;
+// `outHit == false` is a successful non-world miss or rejected contact.
+// Failure returns false with deterministic miss outputs.
+extern "C" PLUGIN_API bool HasWorldShotContactSupport();
+
+extern "C" PLUGIN_API bool TraceWorldShotContact(std::int32_t shooter,
+                                                 const Vector& muzzle,
+                                                 const Vector& position,
+                                                 bool& outHit,
+                                                 Vector& outEndPos,
+                                                 Vector& outNormal,
+                                                 std::uint32_t& outSurface,
+                                                 std::int32_t& outEntity);
