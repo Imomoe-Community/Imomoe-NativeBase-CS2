@@ -56,10 +56,11 @@ void Check(bool condition, const char* message) {
     }
 }
 
-bool FakeTraceShape(void* receiver, const Ray_t&, const Vector&, const Vector&, CTraceFilter*, CGameTrace* outTrace) {
+bool FakeTraceShape(void* receiver, const Ray_t&, const Vector& start, const Vector&, CTraceFilter*, CGameTrace* outTrace) {
     Check(receiver == g_fakeReceiver, "unexpected trace receiver");
     ++g_traceCalls;
-    *outTrace = {};
+    outTrace->Init();
+    outTrace->m_vStartPos = start;
     outTrace->m_flFraction = g_script.didHit ? g_script.fraction : 1.0f;
     outTrace->m_bStartInSolid = g_script.startInSolid;
     outTrace->m_vEndPos = g_script.endPos;
