@@ -16,7 +16,7 @@ Clearly and concisely describe the bug, crash, or failed capability probe.
 - Plugify & C++ Module Version: 
 - S2SDK Fork Commit (`s2sdk-fork.json`): 
 - `imomoe_native_base` Version / Commit: 
-- Consumer Plugin(s) (`FunRounds` / `Imomoe-Admin`): 
+- Consumer Plugin(s) (e.g. `Imomoe-Admin` or gameplay plugins): 
 
 ### Steps to Reproduce / 复现步骤
 1. Deploy `imomoe-native-base` and pinned `s2sdk` fork ...

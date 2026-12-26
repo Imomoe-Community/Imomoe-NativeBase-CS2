@@ -2,14 +2,14 @@
 
 ## 支持的版本 / Supported Versions
 
-由于本插件直接依赖特定 CS2 服务端二进制（`server.dll` / `libserver.so`）特征码、虚表偏移与 Schema 布局，当前仅对 `main` 分支及最新 `0.1.x` 发布基线提供安全修复支持。
+由于本插件直接依赖特定 CS2 服务端二进制（`server.dll` / `libserver.so`）特征码、虚表偏移与 Schema 布局，当前仅对 `main` 分支及最新 `0.9.x` 发布基线提供安全修复支持。
 
-Because this provider relies on binary signatures, vtable offsets, and Schema layouts for specific CS2 builds, security fixes are provided for the `main` branch and latest `0.1.x` release baseline:
+Because this provider relies on binary signatures, vtable offsets, and Schema layouts for specific CS2 builds, security fixes are provided for the `main` branch and latest `0.9.x` release baseline:
 
 | 版本 / Version | 是否支持 / Supported |
 | :--- | :--- |
-| 0.1.x / main | :white_check_mark: |
-| < 0.1.0 | :x: |
+| 0.9.x / main | :white_check_mark: |
+| < 0.9.0 | :x: |
 
 ---
 

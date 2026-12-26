@@ -11,7 +11,7 @@ Briefly describe the proposed native bridge or ABI enhancement.
 简要描述希望新增的共享原生桥接或 ABI 改进。
 
 ### Consumer & Scope / 适用消费插件与边界
-- Which consumer plugin(s) require this (`FunRounds`, `Imomoe-Admin`, others)? / 哪些消费插件需要该能力？
+- Which consumer plugin(s) require this (`Imomoe-Admin`, gameplay plugins, others)? / 哪些消费插件需要该能力？
 - Why does it belong in `Imomoe-NativeBase-CS2` rather than upstream `s2sdk` or the consumer? / 为何应放在 NativeBase 而非上游 S2SDK 或消费插件？
 
 ### Design Proposal (Optional) / 方案设计（可选）
