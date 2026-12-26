@@ -21,5 +21,6 @@ bool UnhookPlayerCanAcquire(PlayerCanAcquireCallback callback);
 bool HookPlayerCanAcquireItem(PlayerCanAcquireItemCallback callback);
 bool UnhookPlayerCanAcquireItem(PlayerCanAcquireItemCallback callback);
 bool ShutdownSuicide() noexcept;
+void FlushDeferredSuicideDetaches() noexcept;
 
 } // namespace funrounds::native::detail

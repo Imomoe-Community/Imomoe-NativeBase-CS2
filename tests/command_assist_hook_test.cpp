@@ -23,6 +23,7 @@ struct Hook {
     std::map<Phase, std::set<Callback>> callbacks;
 } runCommand, postEvent;
 bool commandDetoured{};
+bool rejectUnhook{};
 int eventLookups{};
 Callback rejectAdd{};
 
@@ -135,7 +136,11 @@ int main() {
         return address;
     };
     __polyhook_FindDetour = [](void* address) { return commandDetoured ? address : nullptr; };
-    __polyhook_UnhookDetour = [](void*) { commandDetoured = false; return true; };
+    __polyhook_UnhookDetour = [](void*) {
+        if (rejectUnhook) return false;
+        commandDetoured = false;
+        return true;
+    };
     __polyhook_FindVirtual2 = [](void*, void*) -> void* { ++eventLookups; return &postEvent; };
     __polyhook_AddCallback = [](void* handle, Phase phase, Callback callback) {
         if (callback == rejectAdd) return false;
@@ -211,15 +216,64 @@ int main() {
         (void)native::FilterAttack(nullptr, nullptr, 0, nullptr, Phase::Pre);
         Check(!native::g_synthesizedAttackScope.Empty(), "FilterAttack pushed synthesized scope");
         Check(SetCommandAssistCallback(false, First), "mid-command assist detach failed");
+        Check(commandDetoured, "mid-command assist detach must defer unhooking while RunCommand is active");
+        Check(!native::ShutdownCommandAssist(), "ShutdownCommandAssist must refuse to unhook active RunCommand");
         Check(native::g_synthesizedAttackScope.Empty(), "mid-command assist detach leaked synthesized scope depth");
+        (void)native::FinishAssistCommandScope(nullptr, nullptr, 0, nullptr, Phase::Post);
+        (void)native::FinishAttackFilterScope(nullptr, nullptr, 0, nullptr, Phase::Post);
+        if (i % 2 == 0) {
+            native::FlushDeferredTargetAttackDetaches();
+            Check(!commandDetoured && postEvent.callbacks.empty(),
+                  "deferred flush did not detach assist hooks after RunCommand returned");
+        }
     }
+    native::FlushDeferredTargetAttackDetaches();
+    Check(!commandDetoured && postEvent.callbacks.empty(),
+          "deferred flush after mid-command cycles did not detach hooks");
     Check(SetCommandAssistCallback(true, First), "re-register assist after repeated mid-command detaches");
     (void)native::FilterAttack(nullptr, nullptr, 0, nullptr, Phase::Pre);
     native::g_synthesizedAttackScope.SetTop(4);
     Check(native::g_synthesizedAttackScope.ActiveSlot() == 4,
           "synthesized fire audio slot remained functional after >8 mid-command detaches");
     (void)native::FinishAssistCommandScope(nullptr, nullptr, 0, nullptr, Phase::Post);
+    (void)native::FinishAttackFilterScope(nullptr, nullptr, 0, nullptr, Phase::Post);
     Check(native::g_synthesizedAttackScope.Empty(), "Post popped synthesized scope cleanly");
     Check(SetCommandAssistCallback(false, First) && !commandDetoured && postEvent.callbacks.empty(),
           "final assist cleanup failed");
+
+    // Transient Release() failure on deferred flush must remain queued for retry on the next tick.
+    Check(SetCommandAssistCallback(true, First), "re-register assist for transient release test");
+    (void)native::FilterAttack(nullptr, nullptr, 0, nullptr, Phase::Pre);
+    Check(SetCommandAssistCallback(false, First) && commandDetoured,
+          "mid-command detach should defer before transient release test");
+    (void)native::FinishAssistCommandScope(nullptr, nullptr, 0, nullptr, Phase::Post);
+    (void)native::FinishAttackFilterScope(nullptr, nullptr, 0, nullptr, Phase::Post);
+    rejectUnhook = true;
+    native::FlushDeferredTargetAttackDetaches();
+    Check(commandDetoured && !native::g_assistPostAttached && native::g_assistAudioDetachPending,
+          "transient Release() failure must keep assist detach pending for retry");
+    rejectUnhook = false;
+    native::FlushDeferredTargetAttackDetaches();
+    Check(!commandDetoured && !native::g_assistAudioDetachPending && postEvent.callbacks.empty(),
+          "retry flush did not release command detour after transient failure");
+
+    // Failed re-attach while a deferred command Post detach is pending must keep the detach queued.
+    Check(SetCommandAssistCallback(true, First), "re-register assist for rollback pending test");
+    (void)native::FilterAttack(nullptr, nullptr, 0, nullptr, Phase::Pre);
+    Check(SetCommandAssistCallback(false, First) && native::g_assistPostAttached && native::g_assistAudioDetachPending,
+          "mid-command detach did not leave command Post pending");
+    // Remove FilterAttack first via flush? No: keep command active so hadCommandPost is true on re-attach failure.
+    // Force SetAssist to fail after AttachAssistAudioHooks clears g_assistAudioDetachPending.
+    Check(__polyhook_RemoveCallback(&runCommand, Phase::Pre, native::FilterAttack),
+          "test setup could not clear FilterAttack before re-attach failure");
+    rejectAdd = native::FilterAttack;
+    Check(!SetCommandAssistCallback(true, First), "re-attach should fail when FilterAttack registration is rejected");
+    rejectAdd = nullptr;
+    Check(native::g_assistPostAttached && native::g_assistAudioDetachPending,
+          "failed re-attach rollback must restore pending detach for leftover command Post");
+    (void)native::FinishAssistCommandScope(nullptr, nullptr, 0, nullptr, Phase::Post);
+    (void)native::FinishAttackFilterScope(nullptr, nullptr, 0, nullptr, Phase::Post);
+    native::FlushDeferredTargetAttackDetaches();
+    Check(!commandDetoured && !native::g_assistPostAttached && !native::g_assistAudioDetachPending &&
+          postEvent.callbacks.empty(), "rollback-queued detach did not complete on flush");
 }

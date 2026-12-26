@@ -615,7 +615,12 @@ polyhook::ResultType SendNetMessagePost(polyhook::ParametersHandle parameters) n
 
         delete completed.replacementMessage;
         g_pendingFrames.fetch_sub(1, std::memory_order_acq_rel);
-        g_quiescenceCondition.notify_all();
+        try {
+            std::lock_guard lock(g_quiescenceMutex);
+            g_quiescenceCondition.notify_all();
+        } catch (...) {
+            g_quiescenceCondition.notify_all();
+        }
     }
 
     LeaveSendInvocation();

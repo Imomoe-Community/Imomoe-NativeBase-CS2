@@ -111,7 +111,9 @@ std::optional<HudCloseReason> Expired(const HudLayout& hud) {
 
 void Publish(std::int32_t entity, int slot) {
     const std::lock_guard lock(g_transmitMutex);
-    g_recipients.at(entity) = slot;
+    if (const auto it = g_recipients.find(entity); it != g_recipients.end()) {
+        it->second = slot;
+    }
 }
 
 ResultType FilterTransmit(polyhook::HookHandle, polyhook::ParametersHandle params, int,
@@ -215,85 +217,112 @@ void CloseAll(HudCloseReason reason) {
     while (const auto id = g_layouts.First([](const auto&) { return true; })) Close(*id, reason);
 }
 
-void ClientDisconnected(int slot, s2sdk::NetworkDisconnectionReason) {
-    g_sessions.erase(slot);
-    CloseSlot(slot, g_mapClosing ? HudCloseReason::MapEnd : HudCloseReason::Disconnect);
+void ClientDisconnected(int slot, s2sdk::NetworkDisconnectionReason) noexcept {
+    try {
+        g_sessions.erase(slot);
+        CloseSlot(slot, g_mapClosing ? HudCloseReason::MapEnd : HudCloseReason::Disconnect);
+    } catch (...) {
+    }
 }
 
-void ClientSessionStarted(int slot) {
-    CloseSlot(slot, HudCloseReason::Disconnect);
-    g_sessions[slot] = NextGeneration();
+void ClientSessionStarted(int slot) noexcept {
+    try {
+        CloseSlot(slot, HudCloseReason::Disconnect);
+        g_sessions[slot] = NextGeneration();
+    } catch (...) {
+    }
 }
 
-void MapStarted() {
-    ++g_map;
-    g_mapClosing = false;
+void MapStarted() noexcept {
+    try {
+        ++g_map;
+        g_layouts.ClearIssuedWires();
+        g_mapClosing = false;
+    } catch (...) {
+    }
 }
 
 ResultType BeforeMapEnd(polyhook::HookHandle, polyhook::ParametersHandle params, int,
-                        polyhook::ReturnHandle, CallbackType) {
-    const auto reason = polyhook::GetArgument<std::int32_t>(params, 1);
-    if (reason == NETWORK_DISCONNECT_LOOPDEACTIVATE || reason == NETWORK_DISCONNECT_EXITING) {
-        g_mapClosing = true;
-        CloseAll(HudCloseReason::MapEnd);
+                        polyhook::ReturnHandle, CallbackType) noexcept {
+    if (!params) return ResultType::Ignored;
+    try {
+        const auto reason = polyhook::GetArgument<std::int32_t>(params, 1);
+        if (reason == NETWORK_DISCONNECT_LOOPDEACTIVATE || reason == NETWORK_DISCONNECT_EXITING) {
+            g_mapClosing = true;
+            CloseAll(HudCloseReason::MapEnd);
+            g_layouts.ClearIssuedWires();
+        }
+    } catch (...) {
     }
     return ResultType::Ignored;
 }
 
-void EntityDeleted(std::int32_t entity) {
-    {
-        const std::lock_guard lock(g_transmitMutex);
-        if (g_recipients.erase(entity) == 0) return;
-    }
-    if (const auto id = g_layouts.First([entity](const auto& hud) { return hud.entity == entity; })) {
-        Close(*id, HudCloseReason::EntityRemoved);
-    }
-}
-
-void ReapExpired(bool, bool, bool) {
-    ReapLostCustomHudMenus();
-    // Besides the game events, check the complete pawn handle for engine-side swaps.
-    std::optional<HudCloseReason> reason;
-    while (const auto id = g_layouts.First([&](const auto& hud) { return (reason = Expired(hud)).has_value(); })) {
-        Close(*id, *reason);
+void EntityDeleted(std::int32_t entity) noexcept {
+    try {
+        {
+            const std::lock_guard lock(g_transmitMutex);
+            if (g_recipients.erase(entity) == 0) return;
+        }
+        if (const auto id = g_layouts.First([entity](const auto& hud) { return hud.entity == entity; })) {
+            Close(*id, HudCloseReason::EntityRemoved);
+        }
+    } catch (...) {
     }
 }
 
-s2sdk::ResultType PlayerEvent(const plg::string& name, void* event, bool) {
-    const auto reason = name == "player_death" ? HudCloseReason::Death :
-                        name == "player_team" ? HudCloseReason::TeamChange : HudCloseReason::PawnChange;
-    const int slot = s2sdk::GetEventPlayerSlot(event, "userid");
-    if (slot >= 0) CloseSlot(slot, reason);
+void ReapExpired(bool, bool, bool) noexcept {
+    try {
+        ReapLostCustomHudMenus();
+        // Besides the game events, check the complete pawn handle for engine-side swaps.
+        std::optional<HudCloseReason> reason;
+        while (const auto id = g_layouts.First([&](const auto& hud) { return (reason = Expired(hud)).has_value(); })) {
+            Close(*id, *reason);
+        }
+    } catch (...) {
+    }
+}
+
+s2sdk::ResultType PlayerEvent(const plg::string& name, void* event, bool) noexcept {
+    try {
+        const auto reason = name == "player_death" ? HudCloseReason::Death :
+                            name == "player_team" ? HudCloseReason::TeamChange : HudCloseReason::PawnChange;
+        const int slot = s2sdk::GetEventPlayerSlot(event, "userid");
+        if (slot >= 0) CloseSlot(slot, reason);
+    } catch (...) {
+    }
     return s2sdk::ResultType::Continue;
 }
 
 ResultType OnUserMessage(polyhook::HookHandle, polyhook::ParametersHandle params, int,
-                         polyhook::ReturnHandle, CallbackType) {
-    if (!OnGameThread() || g_stopping ||
-        polyhook::GetArgument<std::int32_t>(params, 2) != CS_UM_CustomHudClicked) return ResultType::Ignored;
+                         polyhook::ReturnHandle, CallbackType) noexcept {
+    if (!params || !OnGameThread() || g_stopping) return ResultType::Ignored;
+    try {
+        if (polyhook::GetArgument<std::int32_t>(params, 2) != CS_UM_CustomHudClicked) return ResultType::Ignored;
 
-    const auto slot = polyhook::GetArgument<std::int32_t>(params, 1);
-    const auto size = polyhook::GetArgument<std::uint32_t>(params, 3);
-    auto* bytes = polyhook::GetArgument<const void*>(params, 4);
-    if (!bytes || size == 0 || size > 4096) return ResultType::Ignored;
+        const auto slot = polyhook::GetArgument<std::int32_t>(params, 1);
+        const auto size = polyhook::GetArgument<std::uint32_t>(params, 3);
+        auto* bytes = polyhook::GetArgument<const void*>(params, 4);
+        if (!bytes || size == 0 || size > 4096) return ResultType::Ignored;
 
-    CCSUsrMsg_CustomHudClicked message;
-    if (!message.ParseFromArray(bytes, static_cast<int>(size)) || !message.has_custom_hud_layout() ||
-        message.custom_hud_layout() >= kInvalidWire || message.button_id().empty() ||
-        message.button_id().find('\0') != std::string::npos) return ResultType::Ignored;
-    const auto connection = Connection(slot);
-    if (!connection) return ResultType::Ignored;
-    const auto id = g_layouts.ClickFor(*connection, message.custom_hud_layout());
-    auto* hud = id ? g_layouts.Find(*id) : nullptr;
-    if (!hud || Expired(*hud)) return ResultType::Ignored;
-    if (const auto click = g_owners.ClickFor(hud->owner)) {
-        try {
-            const auto& buttonId = message.button_id();
-            click(static_cast<std::uint64_t>(*id), slot, plg::string(buttonId.data(), buttonId.size()));
-        } catch (...) {
-            plg::Log(std::format("HUD click callback threw for slot {}", slot),
-                     plg::Severity::Warning, plg::source_location::current());
+        CCSUsrMsg_CustomHudClicked message;
+        if (!message.ParseFromArray(bytes, static_cast<int>(size)) || !message.has_custom_hud_layout() ||
+            message.custom_hud_layout() >= kInvalidWire || message.button_id().empty() ||
+            message.button_id().find('\0') != std::string::npos) return ResultType::Ignored;
+        const auto connection = Connection(slot);
+        if (!connection) return ResultType::Ignored;
+        const auto id = g_layouts.ClickFor(*connection, message.custom_hud_layout());
+        auto* hud = id ? g_layouts.Find(*id) : nullptr;
+        if (!hud || Expired(*hud)) return ResultType::Ignored;
+        if (const auto click = g_owners.ClickFor(hud->owner)) {
+            try {
+                const auto& buttonId = message.button_id();
+                click(static_cast<std::uint64_t>(*id), slot, plg::string(buttonId.data(), buttonId.size()));
+            } catch (...) {
+                plg::Log(std::format("HUD click callback threw for slot {}", slot),
+                         plg::Severity::Warning, plg::source_location::current());
+            }
         }
+    } catch (...) {
     }
     return ResultType::Ignored;
 }
@@ -384,7 +413,8 @@ bool EnsureBridge() {
         !__polyhook_HookVirtualTable || !__polyhook_FindVirtual || !__polyhook_FindVirtual2 ||
         !__polyhook_UnhookVirtualTable || !__polyhook_GetOriginalAddr ||
         !__polyhook_AddCallback || !__polyhook_RemoveCallback || !__polyhook_IsCallbackRegistered ||
-        !__polyhook_GetArgumentInt32 || !__polyhook_GetArgumentPointer) {
+        !__polyhook_AreCallbacksRegistered || !__polyhook_GetError ||
+        !__polyhook_GetArgumentInt32 || !__polyhook_GetArgumentUInt32 || !__polyhook_GetArgumentPointer) {
         return BridgeUnavailable("engine interfaces or PolyHook imports are not ready");
     }
     if (g_transmitListening || !DetachHooks()) return BridgeUnavailable("older hook registration has not detached");
@@ -510,33 +540,42 @@ std::uint64_t OpenMenuHud(std::uint64_t owner, int slot, const plg::string& reso
 }
 
 void StartCustomHud() {
-    g_gameThread = std::this_thread::get_id();
-    // The loader can start a new plugin instance without unmapping this library.
-    // Keep the ID sequence, but start with a fresh game lifecycle.
-    g_stopping = false;
-    g_mapClosing = false;
-    ++g_map;
-    g_sessions.clear();
-    StartCustomHudMenu();
-    s2sdk::OnGameFrame_Register(ReapExpired);
+    try {
+        g_gameThread = std::this_thread::get_id();
+        // The loader can start a new plugin instance without unmapping this library.
+        // Keep the ID sequence, but start with a fresh game lifecycle.
+        g_stopping = false;
+        g_mapClosing = false;
+        ++g_map;
+        g_sessions.clear();
+        g_layouts.ClearIssuedWires();
+        StartCustomHudMenu();
+        s2sdk::OnGameFrame_Register(ReapExpired);
+    } catch (...) {
+    }
 }
 
 bool ShutdownCustomHud() {
-    g_stopping = true;
-    s2sdk::OnGameFrame_Unregister(ReapExpired);
-    ShutdownCustomHudMenu();
-    CloseAll(HudCloseReason::ProviderUnload);
-    g_owners.Clear();
-    const bool transmitClean = DetachTransmit();
-    if (g_listening) {
-        s2sdk::OnClientDisconnect_Unregister(ClientDisconnected);
-        s2sdk::OnClientSessionStart_Unregister(ClientSessionStarted);
-        s2sdk::OnMapStart_Unregister(MapStarted);
-        s2sdk::OnEntityDeleted_Unregister(EntityDeleted);
-        g_listening = false;
+    try {
+        g_stopping = true;
+        s2sdk::OnGameFrame_Unregister(ReapExpired);
+        ShutdownCustomHudMenu();
+        CloseAll(HudCloseReason::ProviderUnload);
+        g_layouts.ClearIssuedWires();
+        g_owners.Clear();
+        const bool transmitClean = DetachTransmit();
+        if (g_listening) {
+            s2sdk::OnClientDisconnect_Unregister(ClientDisconnected);
+            s2sdk::OnClientSessionStart_Unregister(ClientSessionStarted);
+            s2sdk::OnMapStart_Unregister(MapStarted);
+            s2sdk::OnEntityDeleted_Unregister(EntityDeleted);
+            g_listening = false;
+        }
+        const bool hooksClean = DetachHooks();
+        return transmitClean && hooksClean;
+    } catch (...) {
+        return false;
     }
-    const bool hooksClean = DetachHooks();
-    return transmitClean && hooksClean;
 }
 
 } // namespace funrounds::native::detail
@@ -544,55 +583,85 @@ bool ShutdownCustomHud() {
 using namespace funrounds::native::detail;
 
 extern "C" PLUGIN_API std::uint64_t HudRegisterOwner(Click onClick, Closed onClosed) {
-    if (!OnGameThread() || g_stopping || !EnsureBridge()) return 0;
-    const auto owner = HudOwnerId{NextGeneration()};
-    g_owners.Register(owner, onClick, onClosed);
-    return static_cast<std::uint64_t>(owner);
+    try {
+        if (!OnGameThread() || g_stopping || !EnsureBridge()) return 0;
+        const auto owner = HudOwnerId{NextGeneration()};
+        g_owners.Register(owner, onClick, onClosed);
+        return static_cast<std::uint64_t>(owner);
+    } catch (...) {
+        return 0;
+    }
 }
 
 extern "C" PLUGIN_API void HudUnregisterOwner(std::uint64_t owner) {
-    if (!OnGameThread()) return;
-    g_owners.Unregister(HudOwnerId{owner}, g_layouts, [](HudId hud) { Close(hud, HudCloseReason::OwnerUnload); });
+    try {
+        if (!OnGameThread()) return;
+        g_owners.Unregister(HudOwnerId{owner}, g_layouts, [](HudId hud) { Close(hud, HudCloseReason::OwnerUnload); });
+    } catch (...) {
+    }
 }
 
 extern "C" PLUGIN_API std::uint64_t HudOpen(std::uint64_t owner, std::int32_t slot, const plg::string& resource) {
-    return OpenHud(owner, slot, resource, HudLifetime::Life);
+    try {
+        return OpenHud(owner, slot, resource, HudLifetime::Life);
+    } catch (...) {
+        return 0;
+    }
 }
 
 extern "C" PLUGIN_API std::uint64_t HudOpenConnection(std::uint64_t owner, std::int32_t slot,
                                                       const plg::string& resource) {
-    return OpenHud(owner, slot, resource, HudLifetime::Connection);
+    try {
+        return OpenHud(owner, slot, resource, HudLifetime::Connection);
+    } catch (...) {
+        return 0;
+    }
 }
 
 extern "C" PLUGIN_API bool HasHudCapture(std::int32_t slot) {
-    if (!OnGameThread() || g_stopping || g_mapClosing) return false;
-    const auto connection = Connection(slot);
-    return connection && g_layouts.CaptureFor(*connection).has_value();
+    try {
+        if (!OnGameThread() || g_stopping || g_mapClosing) return false;
+        const auto connection = Connection(slot);
+        return connection && g_layouts.CaptureFor(*connection).has_value();
+    } catch (...) {
+        return false;
+    }
 }
 
 extern "C" PLUGIN_API void HudClose(std::uint64_t hud) {
-    if (OnGameThread()) Close(HudId{hud}, HudCloseReason::Explicit);
+    try {
+        if (OnGameThread()) Close(HudId{hud}, HudCloseReason::Explicit);
+    } catch (...) {
+    }
 }
 
 extern "C" PLUGIN_API bool HudSetClass(std::uint64_t id, const plg::string& panelId,
                                        const plg::string& className, bool enabled) {
-    auto* hud = UsableHud(HudId{id});
-    if (!hud || panelId.empty() || className.empty() || !IsString(panelId) || !IsString(className)) return false;
-    g_setClass(EntityFromHandle(hud->entity), CPlayerSlot(hud->connection.slot),
-               CUtlString(panelId.c_str()), CUtlString(className.c_str()), enabled ? 1 : 0);
-    Publish(hud->entity, hud->connection.slot);
-    return true;
+    try {
+        auto* hud = UsableHud(HudId{id});
+        if (!hud || panelId.empty() || className.empty() || !IsString(panelId) || !IsString(className)) return false;
+        g_setClass(EntityFromHandle(hud->entity), CPlayerSlot(hud->connection.slot),
+                   CUtlString(panelId.c_str()), CUtlString(className.c_str()), enabled ? 1 : 0);
+        Publish(hud->entity, hud->connection.slot);
+        return true;
+    } catch (...) {
+        return false;
+    }
 }
 
 extern "C" PLUGIN_API bool HudSetText(std::uint64_t id, const plg::string& panelId,
                                       const plg::string& variable, const plg::string& value) {
-    auto* hud = UsableHud(HudId{id});
-    if (!hud || panelId.empty() || variable.empty() || !IsString(panelId) || !IsString(variable) || !IsString(value)) {
+    try {
+        auto* hud = UsableHud(HudId{id});
+        if (!hud || panelId.empty() || variable.empty() || !IsString(panelId) || !IsString(variable) || !IsString(value)) {
+            return false;
+        }
+        g_setText(EntityFromHandle(hud->entity), CPlayerSlot(hud->connection.slot),
+                  CUtlString(panelId.c_str()), CUtlString(variable.c_str()), CUtlString(value.c_str()));
+        return true;
+    } catch (...) {
         return false;
     }
-    g_setText(EntityFromHandle(hud->entity), CPlayerSlot(hud->connection.slot),
-              CUtlString(panelId.c_str()), CUtlString(variable.c_str()), CUtlString(value.c_str()));
-    return true;
 }
 
 bool funrounds::native::detail::SetCaptureForHud(std::uint64_t id, bool enabled, bool replace) {
@@ -615,34 +684,66 @@ bool funrounds::native::detail::SetCaptureForHud(std::uint64_t id, bool enabled,
 }
 
 extern "C" PLUGIN_API bool HudSetCapture(std::uint64_t id, bool enabled) {
-    return SetCaptureForHud(id, enabled, true);
+    try {
+        return SetCaptureForHud(id, enabled, true);
+    } catch (...) {
+        return false;
+    }
 }
 
 extern "C" PLUGIN_API bool RefreshCustomHudMenu(std::int32_t slot, std::uint32_t menuId) {
-    return OnGameThread() && RefreshMenuHud(slot, menuId);
+    try {
+        return OnGameThread() && RefreshMenuHud(slot, menuId);
+    } catch (...) {
+        return false;
+    }
 }
 
 extern "C" PLUGIN_API bool SetCustomHudMenuCapture(std::int32_t slot, std::uint32_t menuId, bool captured) {
-    return OnGameThread() && SetMenuHudCapture(slot, menuId, captured);
+    try {
+        return OnGameThread() && SetMenuHudCapture(slot, menuId, captured);
+    } catch (...) {
+        return false;
+    }
 }
 
 extern "C" PLUGIN_API bool SetCustomHudMenuToggle(std::uint32_t menuId, const plg::string& label, bool checked,
                                                  CustomHudMenuToggleCallback onToggle) {
-    return OnGameThread() && SetMenuHudToggle(menuId, label, checked, onToggle);
+    try {
+        return OnGameThread() && SetMenuHudToggle(menuId, label, checked, onToggle);
+    } catch (...) {
+        return false;
+    }
 }
 
 extern "C" PLUGIN_API bool SetCustomHudMenuSubtitle(std::uint32_t menuId, const plg::string& subtitle) {
-    return OnGameThread() && SetMenuHudSubtitle(menuId, subtitle);
+    try {
+        return OnGameThread() && SetMenuHudSubtitle(menuId, subtitle);
+    } catch (...) {
+        return false;
+    }
 }
 
 extern "C" PLUGIN_API bool SetCustomHudMenuTimeout(std::uint32_t menuId, std::int32_t timeoutSeconds) {
-    return OnGameThread() && SetMenuHudTimeout(menuId, timeoutSeconds);
+    try {
+        return OnGameThread() && SetMenuHudTimeout(menuId, timeoutSeconds);
+    } catch (...) {
+        return false;
+    }
 }
 
 extern "C" PLUGIN_API bool SetCustomHudMenuPassiveHint(std::uint32_t menuId, const plg::string& hint) {
-    return OnGameThread() && SetMenuHudPassiveHint(menuId, hint);
+    try {
+        return OnGameThread() && SetMenuHudPassiveHint(menuId, hint);
+    } catch (...) {
+        return false;
+    }
 }
 
 extern "C" PLUGIN_API bool SetCustomHudMenuRootClass(std::uint32_t menuId, const plg::string& className, bool enabled) {
-    return OnGameThread() && SetMenuHudRootClass(menuId, className, enabled);
+    try {
+        return OnGameThread() && SetMenuHudRootClass(menuId, className, enabled);
+    } catch (...) {
+        return false;
+    }
 }

@@ -5,9 +5,51 @@
 
 // Shared process-wide detours belong to PolyHook, not to the last callback.
 // Keep a known handle until the final callback is gone or PolyHook removes it.
+#include <atomic>
 #include <polyhook/polyhook.hpp>
 
 namespace funrounds::native::detail {
+
+class DispatchDepthGuard {
+public:
+    explicit DispatchDepthGuard(std::atomic<unsigned>& depth) noexcept : depth_(depth) {
+        depth_.fetch_add(1, std::memory_order_acq_rel);
+    }
+
+    ~DispatchDepthGuard() {
+        depth_.fetch_sub(1, std::memory_order_acq_rel);
+    }
+
+    DispatchDepthGuard(const DispatchDepthGuard&) = delete;
+    DispatchDepthGuard& operator=(const DispatchDepthGuard&) = delete;
+
+private:
+    std::atomic<unsigned>& depth_;
+};
+
+// Tracks an active Pre->Post detour frame across threads without underflowing
+// if Post is attached while an invocation is already inside the original call.
+struct PairedDispatchTracker {
+    std::atomic<unsigned> callbackDepth{};
+    std::atomic<unsigned> inFlightDepth{};
+
+    bool IsBusy() const noexcept {
+        return callbackDepth.load(std::memory_order_acquire) != 0 ||
+               inFlightDepth.load(std::memory_order_acquire) != 0;
+    }
+
+    void EnterPre(unsigned& threadLocalInFlight) noexcept {
+        ++threadLocalInFlight;
+        inFlightDepth.fetch_add(1, std::memory_order_acq_rel);
+    }
+
+    void LeavePost(unsigned& threadLocalInFlight) noexcept {
+        if (threadLocalInFlight > 0) {
+            --threadLocalInFlight;
+            inFlightDepth.fetch_sub(1, std::memory_order_acq_rel);
+        }
+    }
+};
 
 class DetourSlot {
 public:

@@ -250,6 +250,21 @@ int main() {
     if (leases.Add({next, HudOwnerId{42}, reconnected, 102, 2, 14, 120})) return 6;
     if (!leases.Add({next, HudOwnerId{42}, reconnected, 102, 2, 15, 122, true}) ||
         leases.ClickFor(reconnected, 122) != next || leases.ClickFor(first, 122) != std::nullopt) return 7;
+    // Cross-map wire ID reuse: clearing issued wires after map teardown allows the next map
+    // to reuse entity wire IDs while still keeping active layouts protected and rejecting old-map clicks.
+    leases.ClearIssuedWires();
+    if (leases.Add({HudId{4}, HudOwnerId{42}, nextMap, 103, 2, 16, 122})) return 15; // Active wire still reserved.
+    (void)leases.Take(passive);
+    (void)leases.Take(next);
+    leases.ClearIssuedWires();
+    constexpr auto crossMap = HudId{5};
+    if (!leases.Add({crossMap, HudOwnerId{42}, nextMap, 104, 2, 17, 120, true}) ||
+        leases.ClickFor(nextMap, 120) != crossMap ||
+        leases.ClickFor(first, 120) != std::nullopt ||
+        leases.ClickFor(reconnected, 120) != std::nullopt) return 16;
+    (void)leases.Take(crossMap);
+    // Same-map reuse on map 2 must still be rejected until the next map transition.
+    if (leases.Add({HudId{6}, HudOwnerId{42}, nextMap, 105, 2, 18, 120})) return 17;
     if (!ReentrantUnregister(false) || !ReentrantUnregister(true)) return 8;
     if (!CreateWithReentrantChange()) return 9;
     if (!DetachFailureAndRollback()) return 10;

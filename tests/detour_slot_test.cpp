@@ -172,4 +172,35 @@ int main() {
           attack.SetFilter(nullptr, attachPre, detachPre) && preDetaches == 1 &&
           attack.SetBlock(nullptr, attachPre, detachPre) && preDetaches == 2 && !g_current,
           "reverse owner order releases the detour once");
+
+    using funrounds::native::detail::DispatchDepthGuard;
+    using funrounds::native::detail::PairedDispatchTracker;
+    PairedDispatchTracker tracker;
+    unsigned localInFlight = 0;
+    Check(!tracker.IsBusy(), "fresh tracker must be idle");
+    // Unpaired Post (attached mid-call) must never underflow.
+    tracker.LeavePost(localInFlight);
+    Check(!tracker.IsBusy() && localInFlight == 0, "unpaired Post must not underflow");
+    {
+        DispatchDepthGuard preGuard(tracker.callbackDepth);
+        Check(tracker.IsBusy(), "tracker must be busy during Pre callback");
+        tracker.EnterPre(localInFlight);
+    }
+    Check(tracker.IsBusy(), "tracker must stay busy between Pre and Post");
+    {
+        DispatchDepthGuard nestedPre(tracker.callbackDepth);
+        tracker.EnterPre(localInFlight);
+    }
+    {
+        DispatchDepthGuard nestedPost(tracker.callbackDepth);
+        tracker.LeavePost(localInFlight);
+        Check(tracker.IsBusy(), "tracker must remain busy during nested Post");
+    }
+    Check(tracker.IsBusy(), "outer Pre->Post frame must still keep tracker busy");
+    {
+        DispatchDepthGuard outerPost(tracker.callbackDepth);
+        tracker.LeavePost(localInFlight);
+        Check(tracker.IsBusy(), "callbackDepth must keep tracker busy until Post returns");
+    }
+    Check(!tracker.IsBusy() && localInFlight == 0, "tracker must be idle after final Post unwinds");
 }

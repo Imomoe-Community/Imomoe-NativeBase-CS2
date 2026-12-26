@@ -5,4 +5,5 @@
 
 namespace funrounds::native::detail {
 bool ShutdownAirMove() noexcept;
+void FlushDeferredAirMoveDetaches() noexcept;
 }

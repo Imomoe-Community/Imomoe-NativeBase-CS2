@@ -220,17 +220,26 @@ ResultType FilterTransmit(polyhook::HookHandle, polyhook::ParametersHandle param
     return ResultType::Ignored;
 }
 
-void EntityDeleted(std::int32_t entity) {
-    const std::lock_guard lock(g_transmitMutex);
-    (void)g_table.EraseDeleted(entity);
+void EntityDeleted(std::int32_t entity) noexcept {
+    try {
+        const std::lock_guard lock(g_transmitMutex);
+        (void)g_table.EraseDeleted(entity);
+    } catch (...) {
+    }
 }
 
 ResultType BeforeMapEnd(polyhook::HookHandle, polyhook::ParametersHandle params, int,
-                        polyhook::ReturnHandle, CallbackType) {
-    const auto reason = polyhook::GetArgument<std::int32_t>(params, 1);
-    if (reason == NETWORK_DISCONNECT_LOOPDEACTIVATE || reason == NETWORK_DISCONNECT_EXITING) {
-        const std::lock_guard lock(g_transmitMutex);
-        g_table.ClearAll();
+                        polyhook::ReturnHandle, CallbackType) noexcept {
+    if (!params) {
+        return ResultType::Ignored;
+    }
+    try {
+        const auto reason = polyhook::GetArgument<std::int32_t>(params, 1);
+        if (reason == NETWORK_DISCONNECT_LOOPDEACTIVATE || reason == NETWORK_DISCONNECT_EXITING) {
+            const std::lock_guard lock(g_transmitMutex);
+            g_table.ClearAll();
+        }
+    } catch (...) {
     }
     return ResultType::Ignored;
 }

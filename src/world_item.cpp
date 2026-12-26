@@ -177,21 +177,25 @@ void ShowStockWallContacts(std::int32_t shooter, const ShotBroadcast& shot) noex
 }
 
 s2sdk::ResultType BlockTemporaryShotMessage(void* message) noexcept {
-    if (!g_stockShot) return s2sdk::ResultType::Continue;
-    std::uint32_t source{};
-    if (!s2sdk::PbGetUInt32(message, "weapon_id", source)) {
-        // A message without a readable weapon reference is unusable during this shot.
+    if (!g_stockShot || !message) return s2sdk::ResultType::Continue;
+    try {
+        std::uint32_t source{};
+        if (!s2sdk::PbGetUInt32(message, "weapon_id", source)) {
+            // A message without a readable weapon reference is unusable during this shot.
+            return s2sdk::ResultType::Handled;
+        }
+        if (source != g_stockShot->weapon) return s2sdk::ResultType::Continue;
+        if (g_impactHooked) {
+            g_stockShot->intercepted = true;
+            g_stockShot->recipients = s2sdk::UserMessageGetRecipientMask(message);
+        }
+        std::int32_t sound{};
+        if (s2sdk::PbGetInt32(message, "sound_type", sound) && sound >= 0)
+            g_stockShot->sound = static_cast<std::uint32_t>(sound);
         return s2sdk::ResultType::Handled;
+    } catch (...) {
+        return s2sdk::ResultType::Continue;
     }
-    if (source != g_stockShot->weapon) return s2sdk::ResultType::Continue;
-    if (g_impactHooked) {
-        g_stockShot->intercepted = true;
-        g_stockShot->recipients = s2sdk::UserMessageGetRecipientMask(message);
-    }
-    std::int32_t sound{};
-    if (s2sdk::PbGetInt32(message, "sound_type", sound) && sound >= 0)
-        g_stockShot->sound = static_cast<std::uint32_t>(sound);
-    return s2sdk::ResultType::Handled;
 }
 
 bool ResolveShotBroadcast() {

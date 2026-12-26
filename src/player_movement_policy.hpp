@@ -6,5 +6,6 @@
 namespace funrounds::native::detail {
 
 bool ShutdownPlayerMovementPolicies() noexcept;
+void FlushDeferredPlayerMovementPolicyDetaches() noexcept;
 
 }

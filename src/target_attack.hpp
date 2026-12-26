@@ -9,4 +9,5 @@ bool ShutdownCommandAssist() noexcept;
 bool HasNativeWeaponCommand() noexcept;
 std::int32_t NativeWeaponCommandSlot(std::int32_t pawn) noexcept;
 bool ShutdownNativeWeaponCommand() noexcept;
+void FlushDeferredTargetAttackDetaches() noexcept;
 }

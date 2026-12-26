@@ -33,6 +33,11 @@ struct GhostVisibilityState {
 GhostVisibilityState g_state;
 std::atomic<bool> g_ready{};
 std::atomic<std::shared_ptr<const std::vector<std::uint32_t>>> g_targets;
+bool g_mapEndRegistered{};
+
+void GhostVisibilityMapEnd() noexcept {
+    ForgetGhostVisibilityTargetsForMapEnd();
+}
 
 polyhook::ResultType GhostVisibilityPre(polyhook::HookHandle,
                                         polyhook::ParametersHandle parameters,
@@ -52,7 +57,11 @@ polyhook::ResultType GhostVisibilityPre(polyhook::HookHandle,
         // This is the only engine-object read in the worker callback. It is an inline
         // SourceSDK serial-handle accessor on the borrowed player argument; all policy
         // and target state are immutable values published by the game thread.
-        const auto liveHandle = reinterpret_cast<CEntityInstance*>(pawn)->GetRefEHandle().ToInt();
+        auto* const entity = reinterpret_cast<CEntityInstance*>(pawn);
+        if (!entity->m_pEntity) {
+            return polyhook::ResultType::Ignored;
+        }
+        const auto liveHandle = entity->GetRefEHandle().ToInt();
         if (liveHandle == std::numeric_limits<std::uint32_t>::max()) {
             return polyhook::ResultType::Ignored;
         }
@@ -78,7 +87,8 @@ bool RequiredImportsAvailable() noexcept {
            __polyhook_RemoveCallback != nullptr && __polyhook_AreCallbacksRegistered != nullptr &&
            __polyhook_UnhookDetour != nullptr &&
            __polyhook_GetArgumentPointer != nullptr && __polyhook_SetReturnBool != nullptr &&
-           __s2sdk_GetGameConfigSignature != nullptr;
+           __s2sdk_GetGameConfigSignature != nullptr &&
+           __s2sdk_OnMapEnd_Register != nullptr && __s2sdk_OnMapEnd_Unregister != nullptr;
 }
 
 bool RemoveHook() noexcept {
@@ -164,6 +174,10 @@ bool InitializeGhostVisibility() noexcept {
             (void)RemoveHook();
             return false;
         }
+        if (!g_mapEndRegistered) {
+            s2sdk::OnMapEnd_Register(GhostVisibilityMapEnd);
+            g_mapEndRegistered = true;
+        }
         g_ready.store(true, std::memory_order_release);
         return true;
     } catch (...) {
@@ -211,7 +225,16 @@ bool SetGhostVisibilityTargets(const plg::vector<std::int32_t>& pawnHandles) noe
 
 bool ShutdownGhostVisibility() noexcept {
     g_targets.store(nullptr, std::memory_order_release);
-    return RemoveHook();
+    bool mapEndClean = true;
+    if (g_mapEndRegistered) {
+        try {
+            s2sdk::OnMapEnd_Unregister(GhostVisibilityMapEnd);
+            g_mapEndRegistered = false;
+        } catch (...) {
+            mapEndClean = false;
+        }
+    }
+    return RemoveHook() && mapEndClean;
 }
 
 } // namespace funrounds::native::detail

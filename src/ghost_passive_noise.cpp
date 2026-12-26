@@ -148,7 +148,12 @@ void LeavePlayerFootstepScope(std::uintptr_t eventIdentity) noexcept {
     if (g_footstepRootAdmitted) {
         g_footstepRootAdmitted = false;
         g_scopeGate.LeaveRoot();
-        g_quiescenceCondition.notify_all();
+        try {
+            std::lock_guard lock(g_quiescenceMutex);
+            g_quiescenceCondition.notify_all();
+        } catch (...) {
+            g_quiescenceCondition.notify_all();
+        }
     }
 }
 
@@ -196,10 +201,13 @@ polyhook::ResultType BotPassiveNoiseCallback(polyhook::HookHandle,
             return polyhook::ResultType::Ignored;
         }
 
+        auto* const controller = reinterpret_cast<CEntityInstance*>(bot->m_pController);
+        if (sourcePawn->m_pEntity == nullptr || controller->m_pEntity == nullptr) {
+            return polyhook::ResultType::Ignored;
+        }
         const auto sourceRefHandle = sourcePawn->GetRefEHandle();
         const std::uint32_t sourceFullHandle = sourceRefHandle.ToInt();
         const std::int32_t sourceEntityIndex = sourceRefHandle.GetEntryIndex();
-        auto* const controller = reinterpret_cast<CEntityInstance*>(bot->m_pController);
         const auto controllerRefHandle = controller->GetRefEHandle();
         const std::uint32_t controllerFullHandle = controllerRefHandle.ToInt();
         const std::int32_t controllerEntityIndex = controllerRefHandle.GetEntryIndex();

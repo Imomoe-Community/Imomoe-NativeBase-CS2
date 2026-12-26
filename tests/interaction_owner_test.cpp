@@ -3,14 +3,16 @@
 
 #include <cstdlib>
 #include <iostream>
+#include <map>
+#include <set>
 #include <source_location>
 
 // Exercise the production resolvers without adding test exports to the plugin ABI.
 #include "interactions.cpp"
 
 namespace plg {
-decltype(Log) Log = nullptr;
-decltype(BeginZone) BeginZone = nullptr;
+decltype(Log) Log = [](std::string_view, Severity, const source_location&) {};
+decltype(BeginZone) BeginZone = [](std::string_view, const source_location&) -> zone { return 0; };
 decltype(EndZone) EndZone = nullptr;
 } // namespace plg
 
@@ -186,5 +188,124 @@ int main() {
     g_weaponOwned = false;
     Require(!ResolveHealthshotOwner(&g_weapon, &g_pawn, pawn, weapon));
     Require(!ResolveHealthshotOwner(&g_services, &g_pawn, pawn, weapon));
+
+    // Verify CPP-09 subtick word-2 (ButtonStateGroup::Scroll) button OR in UseButtonDown.
+    static std::uint64_t g_testButtons[3]{};
+    __s2sdk_GetClientButtons = [](std::int32_t, std::int32_t group) {
+        return (group >= 0 && group < 3) ? g_testButtons[group] : std::uint64_t{0};
+    };
+    g_testButtons[0] = 0;
+    g_testButtons[2] = 0;
+    Require(!UseButtonDown(2));
+    g_testButtons[2] = kInUseButton;
+    Require(UseButtonDown(2));
+    g_testButtons[0] = kInUseButton;
+    g_testButtons[2] = 0;
+    Require(UseButtonDown(2));
+    g_testButtons[0] = 0;
+
+    // Verify CPP-10 (failed Install*Hook must not latch owner) and CPP-05 (deferred detach).
+    static std::set<void*> activeDetours;
+    static std::map<std::pair<void*, polyhook::CallbackType>, std::set<polyhook::CallbackHandler>> activeCallbacks;
+    static int dummyUseSig{};
+    static int dummyHsCanUseSig{};
+    static int dummyHsEffectSig{};
+    static bool failDetourInstall = true;
+    static bool reentrantUnhookOk{};
+    __s2sdk_EntHandleToEntPointer = funrounds::native::detail::EntityFromHandle;
+    __s2sdk_EntPointerToEntHandle = funrounds::native::detail::HandleFromEntity;
+    __polyhook_HookDetour = [](void* addr, polyhook::DataType, const plg::vector<polyhook::DataType>&,
+                               std::int32_t, const plg::string&) -> void* {
+        if (failDetourInstall) return nullptr;
+        activeDetours.insert(addr);
+        return addr;
+    };
+    __polyhook_FindDetour = [](void* addr) -> void* { return activeDetours.contains(addr) ? addr : nullptr; };
+    __polyhook_AddCallback = [](void* handle, polyhook::CallbackType phase, polyhook::CallbackHandler cb) {
+        activeCallbacks[{handle, phase}].insert(cb);
+        return true;
+    };
+    __polyhook_IsCallbackRegistered = [](void* handle, polyhook::CallbackType phase, polyhook::CallbackHandler cb) {
+        const auto it = activeCallbacks.find({handle, phase});
+        return it != activeCallbacks.end() && it->second.contains(cb);
+    };
+    __polyhook_AreCallbacksRegistered = [](void* handle) {
+        for (const auto& [key, cbs] : activeCallbacks) {
+            if (key.first == handle && !cbs.empty()) return true;
+        }
+        return false;
+    };
+    __polyhook_RemoveCallback = [](void* handle, polyhook::CallbackType phase, polyhook::CallbackHandler cb) {
+        if (handle == &dummyUseSig) {
+            Require(g_useTargetDispatchDepth.load(std::memory_order_acquire) == 0);
+        }
+        const auto it = activeCallbacks.find({handle, phase});
+        if (it == activeCallbacks.end()) return false;
+        return it->second.erase(cb) != 0;
+    };
+    __polyhook_UnhookDetour = [](void* addr) {
+        if (addr == &dummyUseSig) {
+            Require(g_useTargetDispatchDepth.load(std::memory_order_acquire) == 0);
+        }
+        return activeDetours.erase(addr) != 0;
+    };
+    __polyhook_GetArgumentPointer = [](void* args, std::uint64_t) { return args; };
+    __polyhook_GetArgumentFloat = [](void*, std::uint64_t) { return 0.0f; };
+    __polyhook_GetArgumentInt32 = [](void*, std::uint64_t) { return 0; };
+    __polyhook_GetReturnPointer = [](void*) -> void* { return nullptr; };
+    __polyhook_SetReturnBool = [](void*, bool) {};
+    __s2sdk_GetGameConfigSignature = [](s2sdk::ConfigId, const plg::string& name) -> void* {
+        if (name == "OuterUseTargetSelector") return &dummyUseSig;
+        if (name == "HealthshotCanUse") return &dummyHsCanUseSig;
+        if (name == "HealthshotSuccessEffect") return &dummyHsEffectSig;
+        return nullptr;
+    };
+    __s2sdk_IsEntityPlayerPawn = [](std::int32_t handle) { return handle == kPawnHandle; };
+
+    auto useTargetA = +[](std::int32_t, std::int32_t, bool) {};
+    auto useTargetB = +[](std::int32_t, std::int32_t, bool) {};
+    auto hsCanUseA = +[](std::int32_t, std::int32_t) -> std::int32_t { return 0; };
+    auto hsEffectA = +[](std::int32_t, std::int32_t) {};
+    auto hsCanUseB = +[](std::int32_t, std::int32_t) -> std::int32_t { return 1; };
+    auto hsEffectB = +[](std::int32_t, std::int32_t) {};
+    Require(!funrounds::native::detail::HookUseTarget(useTargetA));
+    Require(g_useTarget.owner == nullptr);
+    Require(!funrounds::native::detail::HookHealthshot(hsCanUseA, hsEffectA));
+    Require(g_healthshot.canUseOwner == nullptr && g_healthshot.effectOwner == nullptr);
+    failDetourInstall = false;
+
+    g_controller = 102;
+    g_controllerValid = true;
+    g_pawnValid = true;
+    g_serviceMatches = true;
+    g_weaponOwned = true;
+    static UseTargetCallback activeUseTargetCb = nullptr;
+    activeUseTargetCb = +[](std::int32_t, std::int32_t, bool) {
+        reentrantUnhookOk = funrounds::native::detail::UnhookUseTarget(activeUseTargetCb);
+        Require(activeDetours.contains(&dummyUseSig));
+    };
+    Require(funrounds::native::detail::HookUseTarget(activeUseTargetCb));
+    int fakeReturn{};
+    (void)UseTargetPost(nullptr, &g_services, 2, &fakeReturn, polyhook::CallbackType::Post);
+    Require(reentrantUnhookOk && activeDetours.contains(&dummyUseSig));
+    FlushDeferredInteractionDetaches();
+    Require(!activeDetours.contains(&dummyUseSig) && g_useTarget.owner == nullptr);
+    Require(funrounds::native::detail::HookUseTarget(useTargetB) &&
+            funrounds::native::detail::UnhookUseTarget(useTargetB) && !activeDetours.contains(&dummyUseSig));
+    // Verify ShutdownInteractions clears owner even when UseTarget detach is deferred.
+    static bool shutdownInCallback = false;
+    activeUseTargetCb = +[](std::int32_t, std::int32_t, bool) {
+        funrounds::native::detail::ShutdownInteractions();
+        shutdownInCallback = true;
+    };
+    Require(funrounds::native::detail::HookUseTarget(activeUseTargetCb));
+    (void)UseTargetPost(nullptr, &g_services, 2, &fakeReturn, polyhook::CallbackType::Post);
+    Require(shutdownInCallback && g_useTarget.owner == nullptr && activeDetours.contains(&dummyUseSig));
+    FlushDeferredInteractionDetaches();
+    Require(!activeDetours.contains(&dummyUseSig) && g_useTarget.owner == nullptr);
+
+    // Verify second healthshot owner is also not blocked after earlier failure.
+    Require(funrounds::native::detail::HookHealthshot(hsCanUseB, hsEffectB) &&
+            funrounds::native::detail::UnhookHealthshot(hsCanUseB, hsEffectB) && activeDetours.empty());
     std::cout << "production interaction owner resolvers passed\n";
 }

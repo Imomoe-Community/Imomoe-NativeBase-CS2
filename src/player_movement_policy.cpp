@@ -4,6 +4,7 @@
 #include "player_movement_policy.hpp"
 
 #include <array>
+#include <atomic>
 #include <cstdint>
 #include <cstring>
 #include <optional>
@@ -38,6 +39,15 @@ struct Hook {
     void* entry{};
     void* address{};
     polyhook::HookHandle handle{};
+    PairedDispatchTracker dispatch{};
+    bool detachPending{};
+
+    void Reset() noexcept {
+        entry = nullptr;
+        address = nullptr;
+        handle = nullptr;
+        detachPending = false;
+    }
 };
 
 struct State {
@@ -50,7 +60,38 @@ struct State {
     NoSpreadQuery noSpreadQuery{};
     MovementConVarQuery movementConVarQuery{};
     std::thread::id gameThread{};
+
+    void Reset() noexcept {
+        permission.Reset();
+        movement.Reset();
+        legacyJump.Reset();
+        modernJump.Reset();
+        weaponNoSpread.Reset();
+        movementConVars.Reset();
+        freeze = {};
+        movementOwner = {};
+        controller = {};
+        ownerEntity = {};
+        legacyContext = {};
+        modernContext = {};
+        jumpRef = nullptr;
+        noSpreadRef = nullptr;
+        movementConVarRefs = {};
+        freezeEligible = nullptr;
+        jumpEligible = nullptr;
+        noSpreadQuery = nullptr;
+        movementConVarQuery = nullptr;
+        gameThread = {};
+    }
 } g_state;
+
+thread_local unsigned g_permissionLocalInFlight{};
+thread_local unsigned g_movementLocalInFlight{};
+thread_local unsigned g_legacyLocalInFlight{};
+thread_local unsigned g_modernLocalInFlight{};
+thread_local unsigned g_noSpreadLocalInFlight{};
+thread_local unsigned g_movementConVarsLocalInFlight{};
+std::atomic<bool> g_deferredDetachReady{};
 
 struct FreezeRead {
     std::byte* rules{};
@@ -97,6 +138,20 @@ bool Eligible(std::byte* pawn, Eligibility eligible) {
 template <bool Movement>
 Result FreezeGate(polyhook::HookHandle, polyhook::ParametersHandle params, std::int32_t,
                   polyhook::ReturnHandle, Phase phase) noexcept {
+    auto& hook = Movement ? g_state.movement : g_state.permission;
+    auto& localInFlight = Movement ? g_movementLocalInFlight : g_permissionLocalInFlight;
+    DispatchDepthGuard guard(hook.dispatch.callbackDepth);
+    struct PostLeave {
+        PairedDispatchTracker& tracker;
+        unsigned& local;
+        bool active{};
+        ~PostLeave() {
+            if (active) tracker.LeavePost(local);
+        }
+    } postLeave{hook.dispatch, localInFlight, phase == Phase::Post};
+    if (phase == Phase::Pre) {
+        hook.dispatch.EnterPre(localInFlight);
+    }
     if (std::this_thread::get_id() != g_state.gameThread) return Result::Ignored;
     auto& scope = Movement ? g_movement : g_permission;
     const auto& other = Movement ? g_permission : g_movement;
@@ -143,11 +198,21 @@ bool Remove(Hook& hook) {
         slot.Remove(Phase::Post, FreezeGate<Movement>) && slot.Release();
 }
 
-bool DetachFreeze() {
+bool DetachFreeze(bool allowDefer = false) {
     g_state.freezeEligible = nullptr;
-    if (g_permission.rules || g_movement.rules) return false;
+    if (g_permission.rules || g_movement.rules ||
+        g_state.permission.dispatch.IsBusy() || g_state.movement.dispatch.IsBusy() ||
+        g_state.movementConVars.dispatch.IsBusy()) {
+        g_state.permission.detachPending = true;
+        g_state.movement.detachPending = true;
+        g_deferredDetachReady.store(true, std::memory_order_release);
+        return allowDefer;
+    }
     const bool movement = Remove<true>(g_state.movement);
-    return Remove<false>(g_state.permission) && movement;
+    const bool permission = Remove<false>(g_state.permission);
+    if (movement) g_state.movement.detachPending = false;
+    if (permission) g_state.permission.detachPending = false;
+    return permission && movement;
 }
 
 template <bool Movement>
@@ -165,14 +230,16 @@ bool Install(Hook& hook) {
 }
 
 bool SetFreeze(bool active, Eligibility eligibility) {
-    if (!active) return (!g_state.freezeEligible || g_state.freezeEligible == eligibility) && DetachFreeze();
+    if (!active) return (!g_state.freezeEligible || g_state.freezeEligible == eligibility) && DetachFreeze(true);
     if (!eligibility || !ResolveFreeze()) return false;
     if (g_state.freezeEligible) return g_state.freezeEligible == eligibility;
     g_state.gameThread = std::this_thread::get_id();
     if (!Install<false>(g_state.permission) || !Install<true>(g_state.movement)) {
-        (void)DetachFreeze();
+        (void)DetachFreeze(false);
         return false;
     }
+    g_state.permission.detachPending = false;
+    g_state.movement.detachPending = false;
     g_state.freezeEligible = eligibility;
     return true;
 }
@@ -222,6 +289,20 @@ bool ResolveJump() {
 template <bool Legacy>
 Result JumpGate(polyhook::HookHandle, polyhook::ParametersHandle params, std::int32_t,
                 polyhook::ReturnHandle, Phase phase) noexcept {
+    auto& hook = Legacy ? g_state.legacyJump : g_state.modernJump;
+    auto& localInFlight = Legacy ? g_legacyLocalInFlight : g_modernLocalInFlight;
+    DispatchDepthGuard guard(hook.dispatch.callbackDepth);
+    struct PostLeave {
+        PairedDispatchTracker& tracker;
+        unsigned& local;
+        bool active{};
+        ~PostLeave() {
+            if (active) tracker.LeavePost(local);
+        }
+    } postLeave{hook.dispatch, localInFlight, phase == Phase::Post};
+    if (phase == Phase::Pre) {
+        hook.dispatch.EnterPre(localInFlight);
+    }
     if (std::this_thread::get_id() != g_state.gameThread) return Result::Ignored;
     auto& read = Legacy ? g_legacy : g_modern;
     const auto& other = Legacy ? g_modern : g_legacy;
@@ -281,22 +362,33 @@ bool ConfigureJump(bool active, Hook& hook) {
     return slot.Acquire(hook.entry, create) && slot.Add(Phase::Post, JumpGate<Legacy>) && slot.Add(Phase::Pre, JumpGate<Legacy>);
 }
 
-bool DetachJump() {
+bool DetachJump(bool allowDefer = false) {
     g_state.jumpEligible = nullptr;
-    if (g_legacy.original || g_modern.original) return false;
+    if (g_legacy.original || g_modern.original ||
+        g_state.legacyJump.dispatch.IsBusy() || g_state.modernJump.dispatch.IsBusy()) {
+        g_state.legacyJump.detachPending = true;
+        g_state.modernJump.detachPending = true;
+        g_deferredDetachReady.store(true, std::memory_order_release);
+        return allowDefer;
+    }
     const bool legacy = ConfigureJump<true>(false, g_state.legacyJump);
-    return ConfigureJump<false>(false, g_state.modernJump) && legacy;
+    const bool modern = ConfigureJump<false>(false, g_state.modernJump);
+    if (legacy) g_state.legacyJump.detachPending = false;
+    if (modern) g_state.modernJump.detachPending = false;
+    return modern && legacy;
 }
 
 bool SetJump(bool active, Eligibility eligibility) {
-    if (!active) return (!g_state.jumpEligible || g_state.jumpEligible == eligibility) && DetachJump();
+    if (!active) return (!g_state.jumpEligible || g_state.jumpEligible == eligibility) && DetachJump(true);
     if (!eligibility || !ResolveJump()) return false;
     if (g_state.jumpEligible) return g_state.jumpEligible == eligibility;
     g_state.gameThread = std::this_thread::get_id();
     if (!ConfigureJump<true>(true, g_state.legacyJump) || !ConfigureJump<false>(true, g_state.modernJump)) {
-        (void)DetachJump();
+        (void)DetachJump(false);
         return false;
     }
+    g_state.legacyJump.detachPending = false;
+    g_state.modernJump.detachPending = false;
     g_state.jumpEligible = eligibility;
     return true;
 }
@@ -382,6 +474,16 @@ bool ResolveWeaponNoSpread() {
 
 Result WeaponNoSpreadGate(polyhook::HookHandle, polyhook::ParametersHandle params, std::int32_t,
                           polyhook::ReturnHandle, Phase phase) noexcept {
+    DispatchDepthGuard guard(g_state.weaponNoSpread.dispatch.callbackDepth);
+    struct PostLeave {
+        bool active{};
+        ~PostLeave() {
+            if (active) g_state.weaponNoSpread.dispatch.LeavePost(g_noSpreadLocalInFlight);
+        }
+    } postLeave{phase == Phase::Post};
+    if (phase == Phase::Pre) {
+        g_state.weaponNoSpread.dispatch.EnterPre(g_noSpreadLocalInFlight);
+    }
     if (std::this_thread::get_id() != g_state.gameThread) return Result::Ignored;
     if (phase == Phase::Post) {
         if (g_noSpread.nested) {
@@ -428,21 +530,28 @@ bool ConfigureWeaponNoSpread(bool active) {
            slot.Add(Phase::Post, WeaponNoSpreadGate) && slot.Add(Phase::Pre, WeaponNoSpreadGate);
 }
 
-bool DetachWeaponNoSpread() {
+bool DetachWeaponNoSpread(bool allowDefer = false) {
     g_state.noSpreadQuery = nullptr;
-    if (g_noSpread.swap.original) return false;
-    return ConfigureWeaponNoSpread(false);
+    if (g_noSpread.swap.original || g_state.weaponNoSpread.dispatch.IsBusy()) {
+        g_state.weaponNoSpread.detachPending = true;
+        g_deferredDetachReady.store(true, std::memory_order_release);
+        return allowDefer;
+    }
+    const bool clean = ConfigureWeaponNoSpread(false);
+    if (clean) g_state.weaponNoSpread.detachPending = false;
+    return clean;
 }
 
 bool SetWeaponNoSpread(bool active, NoSpreadQuery query) {
-    if (!active) return (!g_state.noSpreadQuery || g_state.noSpreadQuery == query) && DetachWeaponNoSpread();
+    if (!active) return (!g_state.noSpreadQuery || g_state.noSpreadQuery == query) && DetachWeaponNoSpread(true);
     if (!query || !ResolveWeaponNoSpread()) return false;
     if (g_state.noSpreadQuery) return g_state.noSpreadQuery == query;
     g_state.gameThread = std::this_thread::get_id();
     if (!ConfigureWeaponNoSpread(true)) {
-        (void)DetachWeaponNoSpread();
+        (void)DetachWeaponNoSpread(false);
         return false;
     }
+    g_state.weaponNoSpread.detachPending = false;
     g_state.noSpreadQuery = query;
     return true;
 }
@@ -479,6 +588,16 @@ bool ResolveMovementConVars() {
 
 Result MovementConVarGate(polyhook::HookHandle, polyhook::ParametersHandle params, std::int32_t,
                           polyhook::ReturnHandle, Phase phase) noexcept {
+    DispatchDepthGuard guard(g_state.movementConVars.dispatch.callbackDepth);
+    struct PostLeave {
+        bool active{};
+        ~PostLeave() {
+            if (active) g_state.movementConVars.dispatch.LeavePost(g_movementConVarsLocalInFlight);
+        }
+    } postLeave{phase == Phase::Post};
+    if (phase == Phase::Pre) {
+        g_state.movementConVars.dispatch.EnterPre(g_movementConVarsLocalInFlight);
+    }
     if (std::this_thread::get_id() != g_state.gameThread) return Result::Ignored;
     if (phase == Phase::Post) {
         if (g_movementConVars.nested) {
@@ -544,21 +663,29 @@ bool ConfigureMovementConVars(bool active) {
            slot.Add(Phase::Post, MovementConVarGate) && slot.Add(Phase::Pre, MovementConVarGate);
 }
 
-bool DetachMovementConVars() {
+bool DetachMovementConVars(bool allowDefer = false) {
     g_state.movementConVarQuery = nullptr;
-    if (g_movementConVars.active) return false;
-    return ConfigureMovementConVars(false);
+    if (g_movementConVars.active || g_state.movementConVars.dispatch.IsBusy() ||
+        g_state.movement.dispatch.IsBusy()) {
+        g_state.movementConVars.detachPending = true;
+        g_deferredDetachReady.store(true, std::memory_order_release);
+        return allowDefer;
+    }
+    const bool clean = ConfigureMovementConVars(false);
+    if (clean) g_state.movementConVars.detachPending = false;
+    return clean;
 }
 
 bool SetMovementConVars(bool active, MovementConVarQuery query) {
-    if (!active) return (!g_state.movementConVarQuery || g_state.movementConVarQuery == query) && DetachMovementConVars();
+    if (!active) return (!g_state.movementConVarQuery || g_state.movementConVarQuery == query) && DetachMovementConVars(true);
     if (!query || !ResolveMovementConVars()) return false;
     if (g_state.movementConVarQuery) return g_state.movementConVarQuery == query;
     g_state.gameThread = std::this_thread::get_id();
     if (!ConfigureMovementConVars(true)) {
-        (void)DetachMovementConVars();
+        (void)DetachMovementConVars(false);
         return false;
     }
+    g_state.movementConVars.detachPending = false;
     g_state.movementConVarQuery = query;
     return true;
 }
@@ -567,15 +694,57 @@ bool SetMovementConVars(bool active, MovementConVarQuery query) {
 
 bool ShutdownPlayerMovementPolicies() noexcept {
     try {
-        const auto freeze = DetachFreeze();
-        const auto jump = DetachJump();
-        const auto noSpread = DetachWeaponNoSpread();
-        const auto movementConVars = DetachMovementConVars();
+        const auto freeze = DetachFreeze(false);
+        const auto jump = DetachJump(false);
+        const auto noSpread = DetachWeaponNoSpread(false);
+        const auto movementConVars = DetachMovementConVars(false);
         if (!freeze || !jump || !noSpread || !movementConVars) return false;
-        g_state = {};
+        g_state.Reset();
         return true;
     } catch (...) {
         return false;
+    }
+}
+
+void FlushDeferredPlayerMovementPolicyDetaches() noexcept {
+    if (!g_deferredDetachReady.exchange(false, std::memory_order_acq_rel)) return;
+    try {
+        bool retry = false;
+        if (g_state.permission.detachPending || g_state.movement.detachPending) {
+            if (g_state.freezeEligible != nullptr) {
+                g_state.permission.detachPending = false;
+                g_state.movement.detachPending = false;
+            } else if (!DetachFreeze(false)) {
+                retry = true;
+            }
+        }
+        if (g_state.legacyJump.detachPending || g_state.modernJump.detachPending) {
+            if (g_state.jumpEligible != nullptr) {
+                g_state.legacyJump.detachPending = false;
+                g_state.modernJump.detachPending = false;
+            } else if (!DetachJump(false)) {
+                retry = true;
+            }
+        }
+        if (g_state.weaponNoSpread.detachPending) {
+            if (g_state.noSpreadQuery != nullptr) {
+                g_state.weaponNoSpread.detachPending = false;
+            } else if (!DetachWeaponNoSpread(false)) {
+                retry = true;
+            }
+        }
+        if (g_state.movementConVars.detachPending) {
+            if (g_state.movementConVarQuery != nullptr) {
+                g_state.movementConVars.detachPending = false;
+            } else if (!DetachMovementConVars(false)) {
+                retry = true;
+            }
+        }
+        if (retry) {
+            g_deferredDetachReady.store(true, std::memory_order_release);
+        }
+    } catch (...) {
+        g_deferredDetachReady.store(true, std::memory_order_release);
     }
 }
 

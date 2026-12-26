@@ -4,6 +4,7 @@
 #include "suicide.hpp"
 
 #include <array>
+#include <atomic>
 #include <cstdint>
 #include <cstring>
 
@@ -13,6 +14,7 @@
 #include <plugin_export.h>
 #include <s2sdk/s2sdk.hpp>
 
+#include "detour_slot.hpp"
 #include "engine.hpp"
 
 namespace funrounds::native::detail {
@@ -54,6 +56,9 @@ struct HookState {
 };
 
 HookState g_hook;
+std::atomic<unsigned> g_dispatchDepth{};
+bool g_detachPending{};
+std::atomic<bool> g_deferredDetachReady{};
 
 polyhook::ResultType CanAcquirePre(polyhook::HookHandle,
                                    polyhook::ParametersHandle,
@@ -144,17 +149,24 @@ std::int32_t PawnForItemServices(void* services) noexcept {
     return pawn && IsPlayerPawn(handle) && HandleFromEntity(pawn) == handle ? handle : -1;
 }
 
-bool RemoveHook(bool unhookIfEmpty = true) noexcept {
+bool RemoveHook(bool unhookIfEmpty = true, bool allowDefer = false) noexcept {
     g_hook.callback = nullptr;
     g_hook.itemCallback = nullptr;
+    if (g_dispatchDepth.load(std::memory_order_acquire) != 0) {
+        g_detachPending = true;
+        g_deferredDetachReady.store(true, std::memory_order_release);
+        return allowDefer;
+    }
     if (!g_hook.address) {
         g_hook = {};
+        g_detachPending = false;
         return true;
     }
     try {
         const auto current = polyhook::FindDetour(g_hook.address);
         if (!current) {
             g_hook = {};
+            g_detachPending = false;
             return true;
         }
         if (current != g_hook.handle) {
@@ -168,10 +180,12 @@ bool RemoveHook(bool unhookIfEmpty = true) noexcept {
         }
         if (polyhook::AreCallbacksRegistered(current)) {
             g_hook = {};
+            g_detachPending = false;
             return true;
         }
         if (!unhookIfEmpty) {
             g_hook = {};
+            g_detachPending = false;
             return true;
         }
         (void)polyhook::UnhookDetour(g_hook.address);
@@ -179,6 +193,7 @@ bool RemoveHook(bool unhookIfEmpty = true) noexcept {
             return false;
         }
         g_hook = {};
+        g_detachPending = false;
         return true;
     } catch (...) {
         return false;
@@ -205,6 +220,7 @@ polyhook::ResultType CanAcquirePre(polyhook::HookHandle,
                                    std::int32_t,
                                    polyhook::ReturnHandle ret,
                                    polyhook::CallbackType type) noexcept {
+    DispatchDepthGuard guard(g_dispatchDepth);
     if (type != polyhook::CallbackType::Pre || (!g_hook.callback && !g_hook.itemCallback)) {
         return polyhook::ResultType::Ignored;
     }
@@ -272,8 +288,9 @@ std::int32_t LookAtWeaponButtonState(std::int32_t pawnHandle) {
     if (!movement) {
         return -1;
     }
-    const auto buttons = ReadField<std::uint64_t>(static_cast<std::byte*>(movement) + g_schema.movementButtons.offset, g_schema.buttonStates);
-    return (buttons & kLookAtWeaponButton) != 0 ? 1 : 0;
+    const auto states = ReadField<std::array<std::uint64_t, 3>>(
+        static_cast<std::byte*>(movement) + g_schema.movementButtons.offset, g_schema.buttonStates);
+    return ((states[0] | states[2]) & kLookAtWeaponButton) != 0 ? 1 : 0;
 }
 
 bool EnsureCanAcquireDetour(void* address) {
@@ -298,7 +315,9 @@ bool EnsureCanAcquireDetour(void* address) {
                 if (!polyhook::IsCallbackRegistered(g_hook.handle, polyhook::CallbackType::Pre, CanAcquirePre)) {
                     (void)polyhook::AddCallback(g_hook.handle, polyhook::CallbackType::Pre, CanAcquirePre);
                 }
-                return polyhook::IsCallbackRegistered(g_hook.handle, polyhook::CallbackType::Pre, CanAcquirePre);
+                const bool ok = polyhook::IsCallbackRegistered(g_hook.handle, polyhook::CallbackType::Pre, CanAcquirePre);
+                if (ok) g_detachPending = false;
+                return ok;
             } catch (...) {
                 return false;
             }
@@ -324,12 +343,13 @@ bool EnsureCanAcquireDetour(void* address) {
     try {
         (void)polyhook::AddCallback(hook, polyhook::CallbackType::Pre, CanAcquirePre);
         if (!polyhook::IsCallbackRegistered(hook, polyhook::CallbackType::Pre, CanAcquirePre)) {
-            (void)RemoveHook(createdDetour);
+            (void)RemoveHook(createdDetour, false);
             return false;
         }
+        g_detachPending = false;
         return true;
     } catch (...) {
-        (void)RemoveHook(createdDetour);
+        (void)RemoveHook(createdDetour, false);
         return false;
     }
 }
@@ -358,7 +378,7 @@ bool UnhookPlayerCanAcquire(PlayerCanAcquireCallback callback) {
     if (g_hook.itemOwner || g_hook.itemCallback) {
         return true;
     }
-    return RemoveHook();
+    return RemoveHook(true, true);
 }
 
 bool HookPlayerCanAcquireItem(PlayerCanAcquireItemCallback callback) {
@@ -385,16 +405,30 @@ bool UnhookPlayerCanAcquireItem(PlayerCanAcquireItemCallback callback) {
     if (g_hook.owner || g_hook.callback) {
         return true;
     }
-    return RemoveHook();
+    return RemoveHook(true, true);
 }
 
 bool ShutdownSuicide() noexcept {
-    if (!RemoveHook()) {
+    g_hook.owner = nullptr;
+    g_hook.itemOwner = nullptr;
+    if (!RemoveHook(true, false)) {
         return false;
     }
     g_schema = {};
     g_itemSchema = {};
     return true;
+}
+
+void FlushDeferredSuicideDetaches() noexcept {
+    if (!g_deferredDetachReady.exchange(false, std::memory_order_acq_rel)) return;
+    if (!g_detachPending) return;
+    if (g_hook.owner || g_hook.itemOwner || g_hook.callback || g_hook.itemCallback) {
+        g_detachPending = false;
+        return;
+    }
+    if (!RemoveHook(true, false)) {
+        g_deferredDetachReady.store(true, std::memory_order_release);
+    }
 }
 
 } // namespace funrounds::native::detail

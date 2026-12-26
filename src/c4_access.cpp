@@ -332,10 +332,31 @@ polyhook::ResultType DefuserTouchPost(polyhook::HookHandle, Args args, std::int3
             allow = false;
         }
         if (allow) {
-            std::erase_if(g_consumedDefusers, [](std::int32_t handle) { return !EntityFromHandle(handle); });
-            g_consumedDefusers.insert(defuserHandle);
-            g_giveDefuser(itemServices, true);
-            s2sdk::RemoveEntity(defuserHandle);
+            void* const liveDefuser = EntityFromHandle(defuserHandle);
+            auto* const livePawn = static_cast<std::byte*>(EntityFromHandle(pawnHandle));
+            std::int32_t liveSlot{}, livePawnHandle{}, liveControllerHandle{};
+            if (liveDefuser == defuser && livePawn == other &&
+                !g_consumedDefusers.contains(defuserHandle) &&
+                IsDefuserEntityClassname(s2sdk::GetEntityClassname(defuserHandle)) &&
+                ResolvePlayerIdentity(livePawn, g_controller, liveSlot, livePawnHandle, liveControllerHandle) &&
+                liveSlot == slot && livePawnHandle == pawnHandle && liveControllerHandle == controllerHandle &&
+                s2sdk::IsClientAlive(slot) && Team(livePawn) != kCt) {
+                void* liveItemServices{};
+                std::memcpy(&liveItemServices, livePawn + g_itemServices.offset, sizeof(liveItemServices));
+                bool liveHasDefuser{};
+                if (liveItemServices) {
+                    std::memcpy(&liveHasDefuser, static_cast<const std::byte*>(liveItemServices) + g_hasDefuser.offset,
+                                sizeof(liveHasDefuser));
+                }
+                if (liveItemServices && !liveHasDefuser) {
+                    std::erase_if(g_consumedDefusers, [](std::int32_t handle) { return !EntityFromHandle(handle); });
+                    g_consumedDefusers.insert(defuserHandle);
+                    g_giveDefuser(liveItemServices, true);
+                    if (EntityFromHandle(defuserHandle) == defuser) {
+                        s2sdk::RemoveEntity(defuserHandle);
+                    }
+                }
+            }
         }
         g_inDefuserPickup = false;
     } catch (...) {

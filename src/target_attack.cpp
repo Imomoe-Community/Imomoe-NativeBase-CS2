@@ -3,6 +3,7 @@
 
 #include "target_attack.hpp"
 
+#include <atomic>
 #include <cstdint>
 #include <cstring>
 #include <string>
@@ -43,6 +44,13 @@ IGameEventSystem* g_gameEventSystem{};
 std::int32_t g_fireBulletsMessageId{-1};
 bool g_assistPostAttached{};
 bool g_fireBulletsHookAttached{};
+PairedDispatchTracker g_commandDispatch;
+thread_local unsigned g_commandLocalInFlight{};
+std::atomic<unsigned> g_fireBulletsDispatchDepth{};
+std::atomic<bool> g_deferredDetachReady{};
+bool g_attackFilterDetachPending{};
+bool g_assistAudioDetachPending{};
+bool g_weaponCommandDetachPending{};
 std::thread::id gameThread{};
 SchemaField chain{};
 SchemaField pawnController{};
@@ -120,7 +128,10 @@ std::int32_t ResolveControllerSlotFromPawn(const void* pawn) noexcept {
 
 Result FilterAttack(polyhook::HookHandle, polyhook::ParametersHandle args, std::int32_t,
                     polyhook::ReturnHandle, Phase) noexcept {
-    const bool trackSynthesized = g_assistPostAttached && gameThread == std::this_thread::get_id();
+    DispatchDepthGuard guard(g_commandDispatch.callbackDepth);
+    g_commandDispatch.EnterPre(g_commandLocalInFlight);
+    const bool trackSynthesized =
+        g_assistPostAttached && attackPolicies.Assist() != nullptr && gameThread == std::this_thread::get_id();
     if (trackSynthesized) g_synthesizedAttackScope.Push(-1);
     if (!args || !attackPolicies || gameThread != std::this_thread::get_id()) return Result::Ignored;
     try {
@@ -158,8 +169,16 @@ Result FilterAttack(polyhook::HookHandle, polyhook::ParametersHandle args, std::
     return Result::Ignored;
 }
 
+Result FinishAttackFilterScope(polyhook::HookHandle, polyhook::ParametersHandle, std::int32_t,
+                               polyhook::ReturnHandle, Phase) noexcept {
+    DispatchDepthGuard guard(g_commandDispatch.callbackDepth);
+    g_commandDispatch.LeavePost(g_commandLocalInFlight);
+    return Result::Ignored;
+}
+
 Result FinishAssistCommandScope(polyhook::HookHandle, polyhook::ParametersHandle, std::int32_t,
                                 polyhook::ReturnHandle, Phase) noexcept {
+    DispatchDepthGuard guard(g_commandDispatch.callbackDepth);
     if (g_assistPostAttached && gameThread == std::this_thread::get_id()) {
         g_synthesizedAttackScope.Pop();
     }
@@ -168,6 +187,7 @@ Result FinishAssistCommandScope(polyhook::HookHandle, polyhook::ParametersHandle
 
 Result RestoreSynthesizedFireBullets(polyhook::HookHandle, polyhook::ParametersHandle params, std::int32_t,
                                      polyhook::ReturnHandle, Phase) noexcept {
+    DispatchDepthGuard guard(g_fireBulletsDispatchDepth);
     const auto shooterSlot = g_synthesizedAttackScope.ActiveSlot();
     if (shooterSlot < 0 || !params || gameThread != std::this_thread::get_id()) return Result::Ignored;
     try {
@@ -191,6 +211,7 @@ Result RestoreSynthesizedFireBullets(polyhook::HookHandle, polyhook::ParametersH
 
 Result DispatchWeaponCommand(polyhook::HookHandle, polyhook::ParametersHandle args, std::int32_t,
                              polyhook::ReturnHandle, Phase) noexcept {
+    DispatchDepthGuard guard(g_commandDispatch.callbackDepth);
     if (!args || !weaponCommand || gameThread != std::this_thread::get_id()) return Result::Ignored;
     try {
         auto* service = static_cast<std::byte*>(polyhook::GetArgument<void*>(args, 0));
@@ -231,25 +252,54 @@ bool AcquireCommandHook(void* address) {
     });
 }
 
-bool DetachAttackFilter() {
+bool DetachAttackFilterNow() {
+    if (g_commandDispatch.IsBusy()) {
+        g_attackFilterDetachPending = true;
+        g_deferredDetachReady.store(true, std::memory_order_release);
+        return false;
+    }
     DetourSlot slot(entry, hook);
-    return slot.Remove(Phase::Pre, FilterAttack) && slot.Release();
+    const bool clean = slot.Remove(Phase::Pre, FilterAttack) &&
+                       slot.Remove(Phase::Post, FinishAttackFilterScope) && slot.Release();
+    if (clean) g_attackFilterDetachPending = false;
+    return clean;
 }
+
+bool DetachAttackFilter(bool allowDefer) {
+    if (g_commandDispatch.IsBusy()) {
+        g_attackFilterDetachPending = true;
+        g_deferredDetachReady.store(true, std::memory_order_release);
+        return allowDefer;
+    }
+    return DetachAttackFilterNow();
+}
+
+bool DetachAttackFilterDeferred() { return DetachAttackFilter(true); }
+bool DetachAttackFilterImmediate() { return DetachAttackFilter(false); }
 
 bool AttachAttackFilter() {
     if (!AcquireCommandHook(Resolve())) return false;
-    if (!DetourSlot(entry, hook).Add(Phase::Pre, FilterAttack)) {
-        (void)DetachAttackFilter();
+    DetourSlot slot(entry, hook);
+    if (!slot.Add(Phase::Post, FinishAttackFilterScope) || !slot.Add(Phase::Pre, FilterAttack)) {
+        (void)DetachAttackFilterNow();
         return false;
     }
+    g_attackFilterDetachPending = false;
     gameThread = std::this_thread::get_id();
     return true;
 }
 
-bool DetachAssistAudioHooks(bool detachFireBullets, bool detachCommandPost) {
+bool DetachAssistAudioHooks(bool detachFireBullets, bool detachCommandPost, bool allowDefer) {
+    if (detachCommandPost) {
+        g_synthesizedAttackScope.Reset();
+    }
     bool eventClean = true;
     if (detachFireBullets && g_fireBulletsHookAttached) {
-        if (g_gameEventSystem && __polyhook_FindVirtual2 && __polyhook_IsCallbackRegistered && __polyhook_RemoveCallback) {
+        if (g_fireBulletsDispatchDepth.load(std::memory_order_acquire) != 0) {
+            g_assistAudioDetachPending = true;
+            g_deferredDetachReady.store(true, std::memory_order_release);
+            eventClean = allowDefer;
+        } else if (g_gameEventSystem && __polyhook_FindVirtual2 && __polyhook_IsCallbackRegistered && __polyhook_RemoveCallback) {
             auto postEvent = static_cast<PostEventAbstractFn>(&IGameEventSystem::PostEventAbstract);
             const auto eventHook = polyhook::FindVirtual2(g_gameEventSystem, reinterpret_cast<void*&>(postEvent));
             if (eventHook && polyhook::IsCallbackRegistered(eventHook, Phase::Pre, RestoreSynthesizedFireBullets)) {
@@ -265,13 +315,20 @@ bool DetachAssistAudioHooks(bool detachFireBullets, bool detachCommandPost) {
     }
     bool postClean = true;
     if (detachCommandPost && g_assistPostAttached) {
-        postClean = DetourSlot(entry, hook).Remove(Phase::Post, FinishAssistCommandScope);
-        if (postClean) {
-            g_assistPostAttached = false;
-            g_synthesizedAttackScope.Reset();
+        if (g_commandDispatch.IsBusy()) {
+            g_assistAudioDetachPending = true;
+            g_deferredDetachReady.store(true, std::memory_order_release);
+            postClean = allowDefer;
+        } else {
+            postClean = DetourSlot(entry, hook).Remove(Phase::Post, FinishAssistCommandScope);
+            if (postClean) {
+                g_assistPostAttached = false;
+                g_synthesizedAttackScope.Reset();
+            }
         }
     }
     if (!g_fireBulletsHookAttached && !g_assistPostAttached) {
+        g_assistAudioDetachPending = false;
         g_gameEventSystem = nullptr;
         g_fireBulletsMessageId = -1;
     }
@@ -284,6 +341,8 @@ bool AttachAssistAudioHooks() {
         if (!DetourSlot(entry, hook).Add(Phase::Post, FinishAssistCommandScope)) return false;
         g_synthesizedAttackScope.Reset();
         g_assistPostAttached = true;
+    } else {
+        g_synthesizedAttackScope.Reset();
     }
     if (!g_fireBulletsHookAttached) {
         const auto eventHook = ResolvePostEventHook();
@@ -294,8 +353,26 @@ bool AttachAssistAudioHooks() {
         if (!polyhook::IsCallbackRegistered(eventHook, Phase::Pre, RestoreSynthesizedFireBullets)) return false;
         g_fireBulletsHookAttached = true;
     }
+    g_assistAudioDetachPending = false;
     gameThread = std::this_thread::get_id();
     return true;
+}
+
+bool DetachWeaponCommand(bool allowDefer) noexcept {
+    try {
+        weaponCommand = nullptr;
+        if (g_commandDispatch.IsBusy()) {
+            g_weaponCommandDetachPending = true;
+            g_deferredDetachReady.store(true, std::memory_order_release);
+            return allowDefer;
+        }
+        DetourSlot slot(entry, hook);
+        const bool clean = slot.Remove(Phase::Post, DispatchWeaponCommand) && slot.Release();
+        if (clean) g_weaponCommandDetachPending = false;
+        return clean;
+    } catch (...) {
+        return false;
+    }
 }
 
 bool AttachWeaponCommand(WeaponCommand callback) {
@@ -303,19 +380,46 @@ bool AttachWeaponCommand(WeaponCommand callback) {
     if (weaponCommand) return weaponCommand == callback;
     if (!HasNativeWeaponCommand() || !AcquireCommandHook(Resolve())) return false;
     if (!DetourSlot(entry, hook).Add(Phase::Post, DispatchWeaponCommand)) {
-        (void)ShutdownNativeWeaponCommand();
+        (void)DetachWeaponCommand(false);
         return false;
     }
+    g_weaponCommandDetachPending = false;
     gameThread = std::this_thread::get_id();
     weaponCommand = callback;
     return true;
+}
+
+bool DisableCommandAssist(bool allowDefer) noexcept {
+    try {
+        const bool policyClean = attackPolicies.SetAssist(
+            nullptr, AttachAttackFilter, allowDefer ? DetachAttackFilterDeferred : DetachAttackFilterImmediate);
+        const bool hadCommandPost = g_assistPostAttached;
+        const bool audioClean = DetachAssistAudioHooks(true, true, allowDefer);
+        bool commandClean = true;
+        if (hadCommandPost && !g_assistPostAttached) {
+            if (g_commandDispatch.IsBusy()) {
+                g_assistAudioDetachPending = true;
+                g_deferredDetachReady.store(true, std::memory_order_release);
+                commandClean = allowDefer;
+            } else {
+                commandClean = DetourSlot(entry, hook).Release();
+                if (!commandClean && allowDefer) {
+                    g_assistAudioDetachPending = true;
+                    g_deferredDetachReady.store(true, std::memory_order_release);
+                }
+            }
+        }
+        return policyClean && audioClean && commandClean;
+    } catch (...) {
+        return false;
+    }
 }
 
 }  // namespace
 
 bool ShutdownTargetAttack() noexcept {
     try {
-        return attackPolicies.SetBlock(nullptr, AttachAttackFilter, DetachAttackFilter);
+        return attackPolicies.SetBlock(nullptr, AttachAttackFilter, DetachAttackFilterImmediate);
     } catch (...) {
         return false;
     }
@@ -323,22 +427,14 @@ bool ShutdownTargetAttack() noexcept {
 
 bool ShutdownAttackInputFilter() noexcept {
     try {
-        return attackPolicies.SetFilter(nullptr, AttachAttackFilter, DetachAttackFilter);
+        return attackPolicies.SetFilter(nullptr, AttachAttackFilter, DetachAttackFilterImmediate);
     } catch (...) {
         return false;
     }
 }
 
 bool ShutdownCommandAssist() noexcept {
-    try {
-        const bool policyClean = attackPolicies.SetAssist(nullptr, AttachAttackFilter, DetachAttackFilter);
-        const bool hadCommandPost = g_assistPostAttached;
-        const bool audioClean = DetachAssistAudioHooks(true, true);
-        const bool commandClean = !hadCommandPost || (!g_assistPostAttached && DetourSlot(entry, hook).Release());
-        return policyClean && audioClean && commandClean;
-    } catch (...) {
-        return false;
-    }
+    return DisableCommandAssist(false);
 }
 
 bool HasNativeWeaponCommand() noexcept {
@@ -358,12 +454,47 @@ std::int32_t NativeWeaponCommandSlot(std::int32_t pawn) noexcept {
 }
 
 bool ShutdownNativeWeaponCommand() noexcept {
+    return DetachWeaponCommand(false);
+}
+
+void FlushDeferredTargetAttackDetaches() noexcept {
+    if (!g_deferredDetachReady.exchange(false, std::memory_order_acq_rel)) return;
     try {
-        weaponCommand = nullptr;
-        DetourSlot slot(entry, hook);
-        return slot.Remove(Phase::Post, DispatchWeaponCommand) && slot.Release();
+        bool retry = false;
+        if (g_attackFilterDetachPending) {
+            if (attackPolicies) {
+                g_attackFilterDetachPending = false;
+            } else if (!DetachAttackFilterNow()) {
+                retry = true;
+            }
+        }
+        if (g_assistAudioDetachPending) {
+            if (attackPolicies.Assist() != nullptr) {
+                g_assistAudioDetachPending = false;
+            } else {
+                const bool audioClean = DetachAssistAudioHooks(true, true, false);
+                bool releaseClean = true;
+                if (!g_assistPostAttached) {
+                    releaseClean = !g_commandDispatch.IsBusy() && DetourSlot(entry, hook).Release();
+                }
+                if (!audioClean || !releaseClean) {
+                    g_assistAudioDetachPending = true;
+                    retry = true;
+                }
+            }
+        }
+        if (g_weaponCommandDetachPending) {
+            if (weaponCommand != nullptr) {
+                g_weaponCommandDetachPending = false;
+            } else if (!DetachWeaponCommand(false)) {
+                retry = true;
+            }
+        }
+        if (retry) {
+            g_deferredDetachReady.store(true, std::memory_order_release);
+        }
     } catch (...) {
-        return false;
+        g_deferredDetachReady.store(true, std::memory_order_release);
     }
 }
 
@@ -380,8 +511,8 @@ extern "C" PLUGIN_API bool HasTargetAttackSupport() noexcept {
 extern "C" PLUGIN_API bool SetTargetAttackCallback(bool enabled, funrounds::native::detail::BlockAttack callback) noexcept {
     try {
         using namespace funrounds::native::detail;
-        return enabled ? callback && attackPolicies.SetBlock(callback, AttachAttackFilter, DetachAttackFilter)
-                       : ShutdownTargetAttack();
+        return enabled ? callback && attackPolicies.SetBlock(callback, AttachAttackFilter, DetachAttackFilterDeferred)
+                       : attackPolicies.SetBlock(nullptr, AttachAttackFilter, DetachAttackFilterDeferred);
     } catch (...) {
         return false;
     }
@@ -395,8 +526,8 @@ extern "C" PLUGIN_API bool SetAttackInputFilterCallback(
     bool enabled, funrounds::native::detail::AttackInputFilter callback) noexcept {
     try {
         using namespace funrounds::native::detail;
-        return enabled ? callback && attackPolicies.SetFilter(callback, AttachAttackFilter, DetachAttackFilter)
-                       : ShutdownAttackInputFilter();
+        return enabled ? callback && attackPolicies.SetFilter(callback, AttachAttackFilter, DetachAttackFilterDeferred)
+                       : attackPolicies.SetFilter(nullptr, AttachAttackFilter, DetachAttackFilterDeferred);
     } catch (...) {
         return false;
     }
@@ -417,7 +548,7 @@ extern "C" PLUGIN_API bool SetCommandAssistCallback(
         const auto current = attackPolicies.Assist();
         if (!enabled) {
             if (callback && current && current != callback) return true;
-            return ShutdownCommandAssist();
+            return DisableCommandAssist(true);
         }
         if (!callback) return false;
         if (current) return current == callback;
@@ -426,16 +557,23 @@ extern "C" PLUGIN_API bool SetCommandAssistCallback(
         const auto previousHook = hook;
         const bool hadFireBullets = g_fireBulletsHookAttached;
         const bool hadCommandPost = g_assistPostAttached;
+        const bool hadPendingDetach = g_assistAudioDetachPending;
         try {
-            if (AttachAssistAudioHooks() && attackPolicies.SetAssist(callback, AttachAttackFilter, DetachAttackFilter)) {
+            if (AttachAssistAudioHooks() && attackPolicies.SetAssist(callback, AttachAttackFilter, DetachAttackFilterDeferred)) {
                 return true;
             }
         } catch (...) {
             // Roll back the partial registration below.
         }
-        (void)DetachAssistAudioHooks(!hadFireBullets, !hadCommandPost);
-        if (!g_assistPostAttached && (entry != previousEntry || hook != previousHook)) {
-            (void)DetourSlot(entry, hook).Release();
+        (void)DetachAssistAudioHooks(!hadFireBullets, !hadCommandPost, false);
+        if (g_fireBulletsHookAttached || g_assistPostAttached) {
+            g_assistAudioDetachPending = true;
+            g_deferredDetachReady.store(true, std::memory_order_release);
+        } else if (entry != previousEntry || hook != previousHook || hadPendingDetach) {
+            if (g_commandDispatch.IsBusy() || !DetourSlot(entry, hook).Release()) {
+                g_assistAudioDetachPending = true;
+                g_deferredDetachReady.store(true, std::memory_order_release);
+            }
         }
         return false;
     } catch (...) {
@@ -445,7 +583,7 @@ extern "C" PLUGIN_API bool SetCommandAssistCallback(
 
 extern "C" PLUGIN_API bool SetNativeWeaponCommandCallback(bool enabled, funrounds::native::detail::WeaponCommand callback) noexcept {
     try {
-        return enabled ? funrounds::native::detail::AttachWeaponCommand(callback) : funrounds::native::detail::ShutdownNativeWeaponCommand();
+        return enabled ? funrounds::native::detail::AttachWeaponCommand(callback) : funrounds::native::detail::DetachWeaponCommand(true);
     } catch (...) {
         return false;
     }

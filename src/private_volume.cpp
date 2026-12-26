@@ -9,10 +9,14 @@
 #include <thread>
 #include <vector>
 
+#include <edict.h>
 #include <eiface.h>
+#include <entity2/entityidentity.h>
+#include <entity2/entityinstance.h>
 #include <entitytypes.h>
 #include <interfaces/interfaces.h>
 #include <iserver.h>
+#include <iservernetworkable.h>
 #include <network_connection.pb.h>
 #include <polyhook/polyhook.hpp>
 
@@ -65,33 +69,62 @@ bool IsOwner(const Volume& v, std::int32_t slot) noexcept {
 }
 
 polyhook::ResultType FilterTransmit(polyhook::HookHandle, polyhook::ParametersHandle params,
-                                   std::int32_t, polyhook::ReturnHandle, polyhook::CallbackType) {
-    const std::lock_guard lock(g_volumesMutex);
-    if (g_volumes.empty()) {
+                                   std::int32_t, polyhook::ReturnHandle, polyhook::CallbackType) noexcept {
+    if (!params) {
         return Ignored;
     }
-    DropDeletedVolumes();
-    const auto* recipients = polyhook::GetArgument<void**>(params, 1);
-    const auto count = polyhook::GetArgument<std::int32_t>(params, 2);
-    for (std::int32_t i = 0; i < count; ++i) {
-        auto* info = recipients[i];
-        const auto slot = s2sdk::GetTransmitInfoPlayerSlot(info);
+    try {
+        const std::lock_guard lock(g_volumesMutex);
+        if (g_volumes.empty()) {
+            return Ignored;
+        }
+        DropDeletedVolumes();
+        auto** recipients = polyhook::GetArgument<CCheckTransmitInfo**>(params, 1);
+        const auto count = polyhook::GetArgument<std::int32_t>(params, 2);
+        if (!recipients || count <= 0) {
+            return Ignored;
+        }
         for (const auto& v : g_volumes) {
-            if (!IsOwner(v, slot)) {
-                s2sdk::ClearTransmitInfoEntity(info, v.handle);
-                s2sdk::SetTransmitInfoNonPlayer(info, v.handle);
+            auto* entity = static_cast<CEntityInstance*>(EntityFromHandle(v.handle));
+            if (!entity || HandleFromEntity(entity) != v.handle || !entity->m_pEntity) {
+                continue;
+            }
+            const int entIndex = entity->GetEntityIndex().Get();
+            if (entIndex < 0 || entIndex >= MAX_EDICTS) {
+                continue;
+            }
+            for (std::int32_t i = 0; i < count; ++i) {
+                auto* info = recipients[i];
+                if (!info) {
+                    continue;
+                }
+                const auto slot = info->m_nPlayerSlot.Get();
+                if (!IsOwner(v, slot)) {
+                    if (info->m_pTransmitEntity) info->m_pTransmitEntity->Clear(entIndex);
+                    if (info->m_pTransmitAlways) info->m_pTransmitAlways->Clear(entIndex);
+                    if (info->m_pTransmitOutOfPVS) info->m_pTransmitOutOfPVS->Clear(entIndex);
+                    if (info->m_pNonTransmitEntity) info->m_pNonTransmitEntity->Set(entIndex);
+                }
             }
         }
+    } catch (...) {
+        // CheckTransmit runs inside the engine snapshot loop; never unwind across it.
     }
     return Ignored;
 }
 
 polyhook::ResultType ClearOldWorld(polyhook::HookHandle, polyhook::ParametersHandle params,
-                                  std::int32_t, polyhook::ReturnHandle, polyhook::CallbackType) {
-    const auto reason = polyhook::GetArgument<std::int32_t>(params, 1);
-    if (reason == NETWORK_DISCONNECT_LOOPDEACTIVATE || reason == NETWORK_DISCONNECT_EXITING) {
-        const std::lock_guard lock(g_volumesMutex);
-        g_volumes.clear();
+                                  std::int32_t, polyhook::ReturnHandle, polyhook::CallbackType) noexcept {
+    if (!params) {
+        return Ignored;
+    }
+    try {
+        const auto reason = polyhook::GetArgument<std::int32_t>(params, 1);
+        if (reason == NETWORK_DISCONNECT_LOOPDEACTIVATE || reason == NETWORK_DISCONNECT_EXITING) {
+            const std::lock_guard lock(g_volumesMutex);
+            g_volumes.clear();
+        }
+    } catch (...) {
     }
     return Ignored;
 }
@@ -122,8 +155,7 @@ bool EnsureFilters() {
         !__s2sdk_IsValidEntHandle || !__s2sdk_GetEntityClassname || !__s2sdk_IsClientInGame ||
         !__s2sdk_PlayerSlotToEntHandle || !__s2sdk_GetClientPawn ||
         !__s2sdk_EntHandleToEntPointer || !__s2sdk_EntPointerToEntHandle || !__s2sdk_RemoveEntity ||
-        !__s2sdk_GetEntSchema2 || !__s2sdk_GetEntSchemaEnt2 || !__s2sdk_SetEntSchema2 ||
-        !__s2sdk_GetTransmitInfoPlayerSlot || !__s2sdk_ClearTransmitInfoEntity || !__s2sdk_SetTransmitInfoNonPlayer) {
+        !__s2sdk_GetEntSchema2 || !__s2sdk_GetEntSchemaEnt2 || !__s2sdk_SetEntSchema2) {
         return false;
     }
     if (s2sdk::GetSchemaOffset("CEntityInstance", "m_pEntity") < 0 ||
@@ -272,5 +304,8 @@ extern "C" PLUGIN_API bool SetPrivateVolumeRecipient(
 }
 
 extern "C" PLUGIN_API void RetirePrivateVolume(std::int32_t handle) {
-    funrounds::native::detail::RetireVolume(handle);
+    try {
+        funrounds::native::detail::RetireVolume(handle);
+    } catch (...) {
+    }
 }

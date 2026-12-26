@@ -95,6 +95,13 @@ public:
 
     plg::PluginResult OnPluginUpdate(std::chrono::milliseconds) override {
         funrounds::native::detail::FlushDeferredTouchDetaches();
+        funrounds::native::detail::FlushDeferredTargetAttackDetaches();
+        funrounds::native::detail::FlushDeferredReloadSyncDetaches();
+        funrounds::native::detail::FlushDeferredPlayerMovementPolicyDetaches();
+        funrounds::native::detail::FlushDeferredAirMoveDetaches();
+        funrounds::native::detail::FlushDeferredPoseMoveDetaches();
+        funrounds::native::detail::FlushDeferredSuicideDetaches();
+        funrounds::native::detail::FlushDeferredInteractionDetaches();
         return {};
     }
 

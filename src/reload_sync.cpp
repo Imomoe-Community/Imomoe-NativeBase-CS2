@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cstdint>
 #include <cstring>
 #include <optional>
@@ -79,6 +80,12 @@ using ReloadSyncTargetsCallback = std::uint64_t (*)(std::int32_t, std::int32_t, 
 
 thread_local DispatchStack g_dispatch;
 thread_local std::size_t g_untrackedDispatchDepth{};
+PairedDispatchTracker g_inputDispatch;
+thread_local unsigned g_inputLocalInFlight{};
+std::atomic<unsigned> g_fullDispatchDepth{};
+std::atomic<bool> g_deferredDetachReady{};
+bool g_inputDetachPending{};
+bool g_fullDetachPending{};
 bool g_enabled{};
 bool g_fullMagazineEnabled{};
 ReloadSyncTargetsCallback g_targetsOwner{};
@@ -381,6 +388,7 @@ polyhook::ResultType FullCapacity(polyhook::HookHandle handle,
                                   std::int32_t,
                                   polyhook::ReturnHandle,
                                   polyhook::CallbackType phase) noexcept {
+    DispatchDepthGuard guard(g_fullDispatchDepth);
     using Result = polyhook::ResultType;
     if (phase != polyhook::CallbackType::Pre || !parameters ||
         (!g_fullMagazineEnabled && g_policy.fullReceiptCount == 0)) return Result::Ignored;
@@ -483,17 +491,29 @@ polyhook::ResultType FullCapacity(polyhook::HookHandle handle,
     return Result::Ignored;
 }
 
-bool RemoveInputHook() noexcept {
+bool RemoveInputHook(bool allowDefer = false) noexcept {
+    if (g_inputDispatch.IsBusy()) {
+        g_inputDetachPending = true;
+        g_deferredDetachReady.store(true, std::memory_order_release);
+        return allowDefer;
+    }
     try {
         DetourSlot slot(g_inputHook.address, g_inputHook.handle, &g_inputHook.attempted);
-        return slot.Remove(polyhook::CallbackType::Pre, Input) &&
-               slot.Remove(polyhook::CallbackType::Post, Input) && slot.Release();
+        const bool clean = slot.Remove(polyhook::CallbackType::Pre, Input) &&
+                           slot.Remove(polyhook::CallbackType::Post, Input) && slot.Release();
+        if (clean) g_inputDetachPending = false;
+        return clean;
     } catch (...) {
         return false;
     }
 }
 
-bool RemoveFullHooks() noexcept {
+bool RemoveFullHooks(bool allowDefer = false) noexcept {
+    if (g_fullDispatchDepth.load(std::memory_order_acquire) != 0) {
+        g_fullDetachPending = true;
+        g_deferredDetachReady.store(true, std::memory_order_release);
+        return allowDefer;
+    }
     bool success = true;
     for (auto& hook : g_fullHooks) {
         try {
@@ -507,6 +527,7 @@ bool RemoveFullHooks() noexcept {
             success = false;
         }
     }
+    if (success) g_fullDetachPending = false;
     return success;
 }
 
@@ -521,6 +542,7 @@ bool InstallFullHooks() noexcept {
                 }) || !slot.Add(polyhook::CallbackType::Pre, FullCapacity)) return false;
             hook.signature = kFullSignatures[i].name();
         }
+        g_fullDetachPending = false;
         return true;
     } catch (...) {
         return false;
@@ -599,14 +621,15 @@ bool InstallInputHook() noexcept {
         if (!slot.Acquire(address, [&] {
                 return polyhook::HookDetour(address, polyhook::DataType::Void, arguments, -1,
                                             plg::string("FunRounds::WeaponInputReloadSync"));
-            }) || !slot.Add(polyhook::CallbackType::Pre, Input) ||
-            !slot.Add(polyhook::CallbackType::Post, Input)) {
-            (void)RemoveInputHook();
+            }) || !slot.Add(polyhook::CallbackType::Post, Input) ||
+            !slot.Add(polyhook::CallbackType::Pre, Input)) {
+            (void)RemoveInputHook(false);
             return false;
         }
+        g_inputDetachPending = false;
         return true;
     } catch (...) {
-        (void)RemoveInputHook();
+        (void)RemoveInputHook(false);
         return false;
     }
 }
@@ -657,6 +680,13 @@ polyhook::ResultType Input(polyhook::HookHandle,
                            std::int32_t,
                            polyhook::ReturnHandle,
                            polyhook::CallbackType phase) noexcept {
+    DispatchDepthGuard guard(g_inputDispatch.callbackDepth);
+    struct PostLeave {
+        bool active{};
+        ~PostLeave() {
+            if (active) g_inputDispatch.LeavePost(g_inputLocalInFlight);
+        }
+    } postLeave{phase == polyhook::CallbackType::Post};
     using Result = polyhook::ResultType;
     try {
         if (phase == polyhook::CallbackType::Post) {
@@ -688,6 +718,7 @@ polyhook::ResultType Input(polyhook::HookHandle,
             if (frame.ShouldBroadcast(nowReloading)) QueuePlayers(player, tick);
             return Result::Ignored;
         }
+        g_inputDispatch.EnterPre(g_inputLocalInFlight);
         if (g_untrackedDispatchDepth != 0) {
             ++g_untrackedDispatchDepth;
             return Result::Ignored;
@@ -795,28 +826,32 @@ bool HasFullMagazineReloadSupport() noexcept {
 
 enum class ReloadPolicyResult : std::int32_t { Failed, Settled, Draining };
 
-ReloadPolicyResult StopReloadPolicy(bool immediate) noexcept {
+ReloadPolicyResult StopReloadPolicy(bool immediate, bool allowDefer = false) noexcept {
     g_enabled = false;
     g_fullMagazineEnabled = false;
     g_policy.OnRoundEnd();
-    while (g_dispatch.Current()) RestoreEdit(g_dispatch.Pop());
-    g_untrackedDispatchDepth = 0;
+    if (!g_inputDispatch.IsBusy()) {
+        while (g_dispatch.Current()) RestoreEdit(g_dispatch.Pop());
+        g_untrackedDispatchDepth = 0;
+    }
     if (immediate) {
         g_policy.fullReceipts.fill(std::nullopt);
         g_policy.fullReceiptCount = 0;
-        g_reserveClipsOffset = -1;
+        if (!g_inputDispatch.IsBusy() && g_fullDispatchDepth.load(std::memory_order_acquire) == 0) {
+            g_reserveClipsOffset = -1;
 #if defined(__linux__)
-        g_fullCallerReturns.fill(0);
+            g_fullCallerReturns.fill(0);
 #endif
+        }
     } else if (HasFullReceipts()) {
         PruneFinishedReceipts();
     }
-    const bool inputClean = RemoveInputHook();
+    const bool inputClean = RemoveInputHook(allowDefer);
     if (HasFullReceipts()) {
         return inputClean ? ReloadPolicyResult::Draining : ReloadPolicyResult::Failed;
     }
-    const bool fullClean = RemoveFullHooks();
-    const bool eventsClean = RemoveEvents();
+    const bool fullClean = RemoveFullHooks(allowDefer);
+    const bool eventsClean = (g_inputDetachPending || g_fullDetachPending) ? allowDefer : RemoveEvents();
     return inputClean && fullClean && eventsClean ? ReloadPolicyResult::Settled : ReloadPolicyResult::Failed;
 }
 
@@ -830,22 +865,22 @@ ReloadPolicyResult UpdateReloadPolicy(bool synchronize, bool allowFullMagazine, 
                 PruneFinishedReceipts();
                 if (HasFullReceipts()) return ReloadPolicyResult::Draining;
             }
-            return RemoveFullHooks() ? ReloadPolicyResult::Settled : ReloadPolicyResult::Failed;
+            return RemoveFullHooks(true) ? ReloadPolicyResult::Settled : ReloadPolicyResult::Failed;
         }
         if (immediate) {
             g_targetsCallback = nullptr;
             g_targetsOwner = nullptr;
         }
-        return StopReloadPolicy(immediate);
+        return StopReloadPolicy(immediate, !immediate);
     }
     if (immediate || (synchronize && !HasReloadSyncSupport()) ||
         (allowFullMagazine && !HasFullMagazineReloadSupport())) return ReloadPolicyResult::Failed;
     if (!InstallInputHook() || !InstallEvents() ||
         (allowFullMagazine && !InstallFullHooks())) {
         if (g_targetsCallback == nullptr) {
-            (void)StopReloadPolicy(false);
+            (void)StopReloadPolicy(false, true);
         } else if (allowFullMagazine && !HasFullReceipts()) {
-            (void)RemoveFullHooks();
+            (void)RemoveFullHooks(true);
         }
         return ReloadPolicyResult::Failed;
     }
@@ -858,7 +893,7 @@ ReloadPolicyResult UpdateReloadPolicy(bool synchronize, bool allowFullMagazine, 
             PruneFinishedReceipts();
             if (HasFullReceipts()) return ReloadPolicyResult::Draining;
         }
-        if (!RemoveFullHooks()) return ReloadPolicyResult::Failed;
+        if (!RemoveFullHooks(true)) return ReloadPolicyResult::Failed;
     }
     return ReloadPolicyResult::Settled;
 }
@@ -872,7 +907,7 @@ bool SetReloadSyncTargetsCallback(bool enabled, ReloadSyncTargetsCallback callba
         if (!HasReloadSyncSupport()) return false;
         if (!InstallInputHook() || !InstallEvents()) {
             if (!g_enabled && !g_fullMagazineEnabled) {
-                (void)StopReloadPolicy(false);
+                (void)StopReloadPolicy(false, true);
             }
             return false;
         }
@@ -888,7 +923,7 @@ bool SetReloadSyncTargetsCallback(bool enabled, ReloadSyncTargetsCallback callba
         g_policy.ClearPending();
     }
     if (!g_enabled && !g_fullMagazineEnabled) {
-        return StopReloadPolicy(false) != ReloadPolicyResult::Failed;
+        return StopReloadPolicy(false, true) != ReloadPolicyResult::Failed;
     }
     return true;
 }
@@ -896,9 +931,38 @@ bool SetReloadSyncTargetsCallback(bool enabled, ReloadSyncTargetsCallback callba
 bool ShutdownReloadSync() noexcept {
     g_targetsCallback = nullptr;
     g_targetsOwner = nullptr;
-    const bool clean = StopReloadPolicy(true) == ReloadPolicyResult::Settled;
+    const bool clean = StopReloadPolicy(true, false) == ReloadPolicyResult::Settled;
     if (clean) g_syncSchema = {};
     return clean;
+}
+
+void FlushDeferredReloadSyncDetaches() noexcept {
+    if (!g_deferredDetachReady.exchange(false, std::memory_order_acq_rel)) return;
+    try {
+        bool retry = false;
+        if (g_inputDetachPending) {
+            if (SyncActive() || g_fullMagazineEnabled) {
+                g_inputDetachPending = false;
+            } else if (!RemoveInputHook(false)) {
+                retry = true;
+            }
+        }
+        if (g_fullDetachPending || (!g_fullMagazineEnabled && !HasFullReceipts())) {
+            if (g_fullMagazineEnabled || HasFullReceipts()) {
+                g_fullDetachPending = false;
+            } else if (!RemoveFullHooks(false)) {
+                retry = true;
+            }
+        }
+        if (!retry && !SyncActive() && !g_fullMagazineEnabled && !HasFullReceipts()) {
+            if (!RemoveEvents()) retry = true;
+        }
+        if (retry) {
+            g_deferredDetachReady.store(true, std::memory_order_release);
+        }
+    } catch (...) {
+        g_deferredDetachReady.store(true, std::memory_order_release);
+    }
 }
 
 } // namespace funrounds::native::detail

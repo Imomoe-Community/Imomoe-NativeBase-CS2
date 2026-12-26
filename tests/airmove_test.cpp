@@ -21,7 +21,10 @@ bool hooked{}, failPre{}, failUnhook{}, failRemove{};
 bool foreignCallback{};
 int hookInstalls{};
 std::uint64_t buttons{};
+std::uint64_t scrollButtons{};
 int resolutions{};
+bool detachInsideAssist{};
+bool detachInsideAssistSucceeded{};
 
 void expect(bool condition, const char* message) {
     if (!condition) {
@@ -32,6 +35,11 @@ void expect(bool condition, const char* message) {
 
 bool assist(int slot, int handle, int owner, float yaw, float vx, float vy, float& forward, float& left) {
     expect(slot == 0 && handle == 200 && owner == 100 && yaw == 35 && vx == 200 && vy == 75, "assist saw incorrect live identity or move layout");
+    if (detachInsideAssist) {
+        detachInsideAssist = false;
+        detachInsideAssistSucceeded = SetAirMoveAssist(false, assist);
+        return false;
+    }
     forward = 9;
     left = -8;
     return true;
@@ -92,7 +100,7 @@ int GetMaxClients() { return 1; }
 int PlayerSlotToEntHandle(int) { return 100; }
 bool IsClientInGame(int) { return true; }
 int GetClientFlags(int) { return 0; }
-std::uint64_t GetClientButtons(int, int) { return buttons; }
+std::uint64_t GetClientButtons(int, int group) { return group == 2 ? scrollButtons : buttons; }
 MoveType GetEntityMoveType(int) { return MoveType::Walk; }
 }
 
@@ -156,11 +164,29 @@ int main() {
     post();
     expect(forward() == 0 && left() == 0, "manual input was overridden");
     buttons = 0;
+    scrollButtons = 1ULL << 9;
+    pre();
+    post();
+    expect(forward() == 0 && left() == 0, "subtick word-2 manual input was overridden");
+    scrollButtons = 0;
     pawn.life = 2;
     pre();
     post();
     expect(forward() == 0 && left() == 0, "dead pawn received input");
     pawn.life = 0;
+
+    // Disabling AirMove from inside the Pre callback (while g_edit.move is still null)
+    // must defer physical unhooking until Post returns and the next update flushes it.
+    detachInsideAssist = true;
+    detachInsideAssistSucceeded = false;
+    pre();
+    expect(detachInsideAssistSucceeded && hooked && callbacks[0] != nullptr && callbacks[1] != nullptr,
+           "reentrant AirMove disable unhooked active detour frame");
+    expect(!ShutdownAirMove() && hooked, "ShutdownAirMove unhooked while Pre->Post frame was active");
+    post();
+    FlushDeferredAirMoveDetaches();
+    expect(!hooked && !callbacks[0] && !callbacks[1], "deferred flush did not detach AirMove after Post");
+    expect(SetAirMoveAssist(true, assist), "could not reattach AirMove after deferred detach");
 
     pre();
     expect(forward() == 9 && left() == -8, "native call did not get temporary axes");

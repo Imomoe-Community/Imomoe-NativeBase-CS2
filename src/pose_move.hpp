@@ -6,5 +6,6 @@
 namespace funrounds::native::detail {
 
 bool ShutdownPoseMove() noexcept;
+void FlushDeferredPoseMoveDetaches() noexcept;
 
 } // namespace funrounds::native::detail

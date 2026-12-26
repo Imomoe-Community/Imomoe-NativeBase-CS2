@@ -65,10 +65,17 @@ class HudLeases {
 public:
     bool Add(HudLayout layout) {
         // Source 2 sends only the low ten serial bits. Never issue the same wire ID twice
-        // in this load, even across maps: a late message could otherwise hit a new layout.
+        // within one map lifecycle: a late message could otherwise hit a new layout.
         if (!issuedWires_.insert(layout.wire).second) return false;
         layouts_.emplace(layout.id, layout);
         return true;
+    }
+
+    void ClearIssuedWires() {
+        issuedWires_.clear();
+        for (const auto& entry : layouts_) {
+            issuedWires_.insert(entry.second.wire);
+        }
     }
 
     HudLayout* Find(HudId id) {

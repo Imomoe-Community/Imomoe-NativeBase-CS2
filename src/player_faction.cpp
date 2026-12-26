@@ -50,37 +50,43 @@ enum class Predicate { Pawn, Attacker, Entity, CanTakeDamage };
 template <Predicate predicate>
 Result BeforeRelation(polyhook::HookHandle, polyhook::ParametersHandle args, std::int32_t,
                       polyhook::ReturnHandle ret, Phase) noexcept {
-    const auto table = g_table.load(std::memory_order_acquire);
-    if (!table) return Result::Ignored;
-    constexpr bool rules = predicate == Predicate::CanTakeDamage;
-    const auto first = RefHandle(polyhook::GetArgumentPointer(args, rules ? 1 : 0));
-    auto* other = polyhook::GetArgumentPointer(args, rules ? 2 : 1);
-    std::int32_t second;
-    if constexpr (predicate == Predicate::Attacker) {
-        second = AttackerPawn(static_cast<const std::uint8_t*>(other));
-    } else {
-        second = RefHandle(other);
+    try {
+        const auto table = g_table.load(std::memory_order_acquire);
+        if (!table || !args || !ret) return Result::Ignored;
+        constexpr bool rules = predicate == Predicate::CanTakeDamage;
+        const auto first = RefHandle(polyhook::GetArgumentPointer(args, rules ? 1 : 0));
+        auto* other = polyhook::GetArgumentPointer(args, rules ? 2 : 1);
+        std::int32_t second;
+        if constexpr (predicate == Predicate::Attacker) {
+            second = AttackerPawn(static_cast<const std::uint8_t*>(other));
+        } else {
+            second = RefHandle(other);
 #if defined(__linux__)
-        if constexpr (predicate == Predicate::Entity) {
-            if (IsPlayerController(second)) {
-                const auto slot = s2sdk::EntHandleToEntIndex(second) - 1;
-                if (slot < 0) return Result::Ignored;
-                second = RefHandle(s2sdk::GetClientPawn(slot));
+            if constexpr (predicate == Predicate::Entity) {
+                if (IsPlayerController(second)) {
+                    const auto slot = s2sdk::EntHandleToEntIndex(second) - 1;
+                    if (slot < 0 || slot >= s2sdk::GetMaxClients() || !s2sdk::IsClientInGame(slot)) {
+                        return Result::Ignored;
+                    }
+                    second = RefHandle(s2sdk::GetClientPawn(slot));
+                }
             }
-        }
 #endif
+        }
+        const auto enemy = factions::Enemy(*table, first, second);
+        if (!enemy) return Result::Ignored;
+        if constexpr (rules) {
+            // The damage gate repeats the team test independently of IsOtherEnemy.
+            // Leave PlayerRelationship itself native: PlayerCanHearChat also uses it.
+            if (first == second || !IsPlayerPawn(first) || !IsPlayerPawn(second)) return Result::Ignored;
+        } else if constexpr (predicate == Predicate::Entity) {
+            if (!IsPlayerPawn(second)) return Result::Ignored;
+        }
+        polyhook::SetReturnBool(ret, *enemy);
+        return Result::Supercede;
+    } catch (...) {
+        return Result::Ignored;
     }
-    const auto enemy = factions::Enemy(*table, first, second);
-    if (!enemy) return Result::Ignored;
-    if constexpr (rules) {
-        // The damage gate repeats the team test independently of IsOtherEnemy.
-        // Leave PlayerRelationship itself native: PlayerCanHearChat also uses it.
-        if (first == second || !IsPlayerPawn(first) || !IsPlayerPawn(second)) return Result::Ignored;
-    } else if constexpr (predicate == Predicate::Entity) {
-        if (!IsPlayerPawn(second)) return Result::Ignored;
-    }
-    polyhook::SetReturnBool(ret, *enemy);
-    return Result::Supercede;
 }
 
 struct Hook {
@@ -123,7 +129,7 @@ Hook g_hooks[]{
 bool Resolve() {
     if (!EnsureEngine() || !__s2sdk_OnMapEnd_Register || !__s2sdk_OnMapEnd_Unregister ||
 #if defined(__linux__)
-        !__s2sdk_EntHandleToEntIndex || !__s2sdk_GetClientPawn ||
+        !__s2sdk_EntHandleToEntIndex || !__s2sdk_GetMaxClients || !__s2sdk_IsClientInGame || !__s2sdk_GetClientPawn ||
 #endif
         !__polyhook_HookDetour || !__polyhook_FindDetour || !__polyhook_AddCallback ||
         !__polyhook_IsCallbackRegistered || !__polyhook_RemoveCallback || !__polyhook_AreCallbacksRegistered ||

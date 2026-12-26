@@ -278,14 +278,8 @@ bool ResetThirdPersonEyeTargets() noexcept {
 
 bool ShutdownThirdPersonEye() noexcept {
     try {
-        const auto state = g_snapshot.load(std::memory_order_acquire);
-        if (state) {
-            for (const auto& [pawn, camera] : state->targets) {
-                if (OwnView(pawn, camera, *state)) {
-                    return false;
-                }
-            }
-        }
+        // On provider unload, force-clear registered targets so EyePre always
+        // detaches before NativeBase unmaps even if a consumer left OwnView set.
         return ResetThirdPersonEyeTargets();
     } catch (...) {
         return false;

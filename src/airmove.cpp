@@ -4,6 +4,7 @@
 #include "airmove.hpp"
 
 #include <array>
+#include <atomic>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -52,6 +53,10 @@ struct Edit {
     unsigned nested{};
 };
 thread_local Edit g_edit;
+PairedDispatchTracker g_dispatch;
+thread_local unsigned g_localInFlight{};
+bool g_detachPending{};
+std::atomic<bool> g_deferredDetachReady{};
 
 template <typename T>
 T Read(const std::byte* object, std::size_t offset) noexcept {
@@ -161,6 +166,16 @@ bool ResolveAirMove() {
 
 Result AirMove(polyhook::HookHandle, polyhook::ParametersHandle args, std::int32_t,
                polyhook::ReturnHandle, Phase phase) noexcept {
+    DispatchDepthGuard guard(g_dispatch.callbackDepth);
+    struct PostLeave {
+        bool active{};
+        ~PostLeave() {
+            if (active) g_dispatch.LeavePost(g_localInFlight);
+        }
+    } postLeave{phase == Phase::Post};
+    if (phase == Phase::Pre) {
+        g_dispatch.EnterPre(g_localInFlight);
+    }
     if (std::this_thread::get_id() != g_state.gameThread) {
         return Result::Ignored;
     }
@@ -204,7 +219,7 @@ Result AirMove(polyhook::HookHandle, polyhook::ParametersHandle args, std::int32
         if (Read<std::uint8_t>(pawn, g_state.pawnLifeState.offset) != 0 ||
             Read<std::int32_t>(pawn, g_state.pawnHealth.offset) <= 0 || (s2sdk::GetClientFlags(slot) & 1) != 0 ||
             s2sdk::GetEntityMoveType(pawnHandle) != s2sdk::MoveType::Walk ||
-            (s2sdk::GetClientButtons(slot, 0) & kDirections) != 0) {
+            ((s2sdk::GetClientButtons(slot, 0) | s2sdk::GetClientButtons(slot, 2)) & kDirections) != 0) {
             return Result::Ignored;
         }
 
@@ -223,16 +238,22 @@ Result AirMove(polyhook::HookHandle, polyhook::ParametersHandle args, std::int32
     return Result::Ignored;
 }
 
-bool RemoveAirMove() {
+bool RemoveAirMove(bool allowDefer = false) {
     g_state.assist = nullptr;
-    if (g_edit.move) return false;
+    if (g_edit.move || g_dispatch.IsBusy()) {
+        g_detachPending = true;
+        g_deferredDetachReady.store(true, std::memory_order_release);
+        return allowDefer;
+    }
     DetourSlot slot(g_state.address, g_state.hook);
-    return slot.Remove(Phase::Pre, AirMove) && slot.Remove(Phase::Post, AirMove) && slot.Release();
+    const bool clean = slot.Remove(Phase::Pre, AirMove) && slot.Remove(Phase::Post, AirMove) && slot.Release();
+    if (clean) g_detachPending = false;
+    return clean;
 }
 
 bool SetAirMove(bool active, Assist assist) {
     if (!active) {
-        return (!g_state.assist || g_state.assist == assist) && RemoveAirMove();
+        return (!g_state.assist || g_state.assist == assist) && RemoveAirMove(true);
     }
     if (!assist || !ResolveAirMove()) return false;
     if (g_state.assist) return g_state.assist == assist;
@@ -242,9 +263,10 @@ bool SetAirMove(bool active, Assist assist) {
     if (!slot.Acquire(address, [&] { return polyhook::HookDetour(address, T::Void, {T::Pointer, T::Pointer}, -1, kAirMove.name().data()); })) return false;
     g_state.gameThread = std::this_thread::get_id();
     if (!slot.Add(Phase::Post, AirMove) || !slot.Add(Phase::Pre, AirMove)) {
-        (void)RemoveAirMove();
+        (void)RemoveAirMove(false);
         return false;
     }
+    g_detachPending = false;
     g_state.assist = assist;
     return true;
 }
@@ -253,11 +275,27 @@ bool SetAirMove(bool active, Assist assist) {
 
 bool ShutdownAirMove() noexcept {
     try {
-        if (!RemoveAirMove()) return false;
+        if (!RemoveAirMove(false)) return false;
         if (!g_state.hook) g_state = {};
         return true;
     } catch (...) {
         return false;
+    }
+}
+
+void FlushDeferredAirMoveDetaches() noexcept {
+    if (!g_deferredDetachReady.exchange(false, std::memory_order_acq_rel)) return;
+    try {
+        if (!g_detachPending) return;
+        if (g_state.assist != nullptr) {
+            g_detachPending = false;
+            return;
+        }
+        if (!RemoveAirMove(false)) {
+            g_deferredDetachReady.store(true, std::memory_order_release);
+        }
+    } catch (...) {
+        g_deferredDetachReady.store(true, std::memory_order_release);
     }
 }
 

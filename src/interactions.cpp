@@ -80,6 +80,14 @@ struct ChickenFollowUseState {
 UseTargetState g_useTarget;
 HealthshotState g_healthshot;
 ChickenFollowUseState g_chickenFollowUse;
+std::atomic<unsigned> g_useTargetDispatchDepth{};
+bool g_useTargetDetachPending{};
+std::atomic<unsigned> g_healthshotCanUseDispatchDepth{};
+std::atomic<unsigned> g_healthshotEffectDispatchDepth{};
+bool g_healthshotDetachPending{};
+std::atomic<unsigned> g_chickenFollowDispatchDepth{};
+bool g_chickenFollowDetachPending{};
+std::atomic<bool> g_deferredDetachReady{};
 #if defined(FUNROUNDS_NATIVE_LIFECYCLE_PROBE)
 std::atomic<std::int32_t> g_chickenFollowProbeCallbacks{};
 std::atomic<std::int32_t> g_chickenFollowProbeForeignCalls{};
@@ -257,8 +265,9 @@ bool ResolveUseServiceOwner(void* services, std::int32_t& pawnHandle, std::int32
 }
 
 bool UseButtonDown(std::int32_t slot) noexcept {
-    const auto currentButtons = s2sdk::GetClientButtons(
-        slot, static_cast<std::int32_t>(ButtonStateGroup::CurrentDown));
+    const auto currentButtons =
+        s2sdk::GetClientButtons(slot, static_cast<std::int32_t>(ButtonStateGroup::CurrentDown)) |
+        s2sdk::GetClientButtons(slot, static_cast<std::int32_t>(ButtonStateGroup::Scroll));
     return IsButtonCurrentlyDown(currentButtons, kInUseButton);
 }
 
@@ -322,14 +331,21 @@ bool ResolveHealthshotOwner(void* weapon, void* pawn, std::int32_t& pawnHandle,
     return true;
 }
 
-bool RemoveUseTargetHook() noexcept {
+bool RemoveUseTargetHook(bool allowDefer = false) noexcept {
     g_useTarget.callback = nullptr;
+    if (g_useTargetDispatchDepth.load(std::memory_order_acquire) != 0) {
+        g_useTarget.owner = nullptr;
+        g_useTargetDetachPending = true;
+        g_deferredDetachReady.store(true, std::memory_order_release);
+        return allowDefer;
+    }
     try {
         DetourSlot slot(g_useTarget.address, g_useTarget.hook);
         if (!slot.Remove(polyhook::CallbackType::Post, UseTargetPost)) return false;
         g_useTarget.callbackInstalled = false;
         if (!slot.Release()) return false;
         g_useTarget.owner = nullptr;
+        g_useTargetDetachPending = false;
         if (!g_useTarget.hook) g_useTarget = {};
         return true;
     } catch (...) {
@@ -337,9 +353,17 @@ bool RemoveUseTargetHook() noexcept {
     }
 }
 
-bool RemoveHealthshotHooks() noexcept {
+bool RemoveHealthshotHooks(bool allowDefer = false) noexcept {
     g_healthshot.canUseCallback = nullptr;
     g_healthshot.effectCallback = nullptr;
+    if (g_healthshotCanUseDispatchDepth.load(std::memory_order_acquire) != 0 ||
+        g_healthshotEffectDispatchDepth.load(std::memory_order_acquire) != 0) {
+        g_healthshot.canUseOwner = nullptr;
+        g_healthshot.effectOwner = nullptr;
+        g_healthshotDetachPending = true;
+        g_deferredDetachReady.store(true, std::memory_order_release);
+        return allowDefer;
+    }
     auto remove = [](polyhook::HookHandle& hook, void*& address, polyhook::CallbackType phase,
                      auto callback, bool& installed) noexcept {
         try {
@@ -360,6 +384,7 @@ bool RemoveHealthshotHooks() noexcept {
     if (!canUseClean || !effectClean) return false;
     g_healthshot.canUseOwner = nullptr;
     g_healthshot.effectOwner = nullptr;
+    g_healthshotDetachPending = false;
     if (!g_healthshot.canUseHook && !g_healthshot.effectHook) g_healthshot = {};
     return true;
 }
@@ -374,12 +399,18 @@ std::int32_t CurrentChickenUseHandle(void* entity) {
         ? handle : kInvalidHandle;
 }
 
-bool RemoveChickenFollowUseHook() noexcept {
+bool RemoveChickenFollowUseHook(bool allowDefer = false) noexcept {
+    if (g_chickenFollowDispatchDepth.load(std::memory_order_acquire) != 0) {
+        g_chickenFollowDetachPending = true;
+        g_deferredDetachReady.store(true, std::memory_order_release);
+        return allowDefer;
+    }
     try {
         DetourSlot slot(g_chickenFollowUse.address, g_chickenFollowUse.hook);
         if (!slot.Remove(polyhook::CallbackType::Pre, ChickenFollowUsePre)) return false;
         g_chickenFollowUse.callbackInstalled = false;
         if (!slot.Release()) return false;
+        g_chickenFollowDetachPending = false;
         if (!g_chickenFollowUse.hook) g_chickenFollowUse = {};
         return true;
     } catch (...) {
@@ -399,12 +430,13 @@ bool InstallChickenFollowUseHookAt(void* address) {
             }, true)) return false;
         g_chickenFollowUse.callbackInstalled = slot.Add(polyhook::CallbackType::Pre, ChickenFollowUsePre);
         if (!g_chickenFollowUse.callbackInstalled) {
-            (void)RemoveChickenFollowUseHook();
+            (void)RemoveChickenFollowUseHook(false);
             return false;
         }
+        g_chickenFollowDetachPending = false;
         return true;
     } catch (...) {
-        (void)RemoveChickenFollowUseHook();
+        (void)RemoveChickenFollowUseHook(false);
         return false;
     }
 }
@@ -413,12 +445,16 @@ bool EnableChickenFollowUseHook() {
     if (g_chickenFollowUse.policy.WantsHook()) {
         return g_chickenFollowUse.callbackInstalled;
     }
-    return (ChickenFollowUseEmpty() || RemoveChickenFollowUseHook()) &&
+    if (g_chickenFollowDetachPending && g_chickenFollowUse.callbackInstalled) {
+        g_chickenFollowDetachPending = false;
+        return true;
+    }
+    return (ChickenFollowUseEmpty() || RemoveChickenFollowUseHook(false)) &&
            InstallChickenFollowUseHookAt(Signature(kChickenFollowUseSignature));
 }
 
-bool ReleaseChickenFollowUseHook() noexcept {
-    return g_chickenFollowUse.policy.WantsHook() || RemoveChickenFollowUseHook();
+bool ReleaseChickenFollowUseHook(bool allowDefer = false) noexcept {
+    return g_chickenFollowUse.policy.WantsHook() || RemoveChickenFollowUseHook(allowDefer);
 }
 
 bool InstallUseTargetHook(UseTargetCallback callback) {
@@ -436,14 +472,15 @@ bool InstallUseTargetHook(UseTargetCallback callback) {
             }, true)) return false;
         g_useTarget.callbackInstalled = slot.Add(polyhook::CallbackType::Post, UseTargetPost);
         if (!g_useTarget.callbackInstalled) {
-            (void)RemoveUseTargetHook();
+            (void)RemoveUseTargetHook(false);
             return false;
         }
         g_useTarget.owner = callback;
         g_useTarget.callback = callback;
+        g_useTargetDetachPending = false;
         return true;
     } catch (...) {
-        (void)RemoveUseTargetHook();
+        (void)RemoveUseTargetHook(false);
         return false;
     }
 }
@@ -483,21 +520,22 @@ bool InstallHealthshotHooks(HealthshotCanUseCallback canUse, HealthshotEffectCal
                     plg::vector<polyhook::DataType>(effectArguments.begin(), effectArguments.end()), -1,
                     plg::string(kHealthshotEffectHookName));
             }, true)) {
-            (void)RemoveHealthshotHooks();
+            (void)RemoveHealthshotHooks(false);
             return false;
         }
         g_healthshot.effectCallbackInstalled = effectSlot.Add(polyhook::CallbackType::Post, HealthshotEffectPost);
         if (!g_healthshot.effectCallbackInstalled) {
-            (void)RemoveHealthshotHooks();
+            (void)RemoveHealthshotHooks(false);
             return false;
         }
         g_healthshot.canUseOwner = canUse;
         g_healthshot.effectOwner = effect;
         g_healthshot.canUseCallback = canUse;
         g_healthshot.effectCallback = effect;
+        g_healthshotDetachPending = false;
         return true;
     } catch (...) {
-        (void)RemoveHealthshotHooks();
+        (void)RemoveHealthshotHooks(false);
         return false;
     }
 }
@@ -507,6 +545,7 @@ polyhook::ResultType UseTargetPost(polyhook::HookHandle,
                                    std::int32_t,
                                    polyhook::ReturnHandle result,
                                    polyhook::CallbackType type) noexcept {
+    DispatchDepthGuard guard(g_useTargetDispatchDepth);
     const auto callback = g_useTarget.callback;
     if (type != polyhook::CallbackType::Post || !callback || !parameters || !result) {
         return polyhook::ResultType::Ignored;
@@ -546,6 +585,7 @@ polyhook::ResultType HealthshotCanUsePre(polyhook::HookHandle,
                                          std::int32_t,
                                          polyhook::ReturnHandle result,
                                          polyhook::CallbackType type) noexcept {
+    DispatchDepthGuard guard(g_healthshotCanUseDispatchDepth);
     const auto callback = g_healthshot.canUseCallback;
     if (type != polyhook::CallbackType::Pre || !callback || !parameters || !result) {
         return polyhook::ResultType::Ignored;
@@ -571,6 +611,7 @@ polyhook::ResultType HealthshotEffectPost(polyhook::HookHandle,
                                           std::int32_t,
                                           polyhook::ReturnHandle,
                                           polyhook::CallbackType type) noexcept {
+    DispatchDepthGuard guard(g_healthshotEffectDispatchDepth);
     const auto callback = g_healthshot.effectCallback;
     if (type != polyhook::CallbackType::Post || !callback || !parameters) {
         return polyhook::ResultType::Ignored;
@@ -594,6 +635,7 @@ polyhook::ResultType ChickenFollowUsePre(polyhook::HookHandle,
                                          std::int32_t,
                                          polyhook::ReturnHandle,
                                          polyhook::CallbackType type) noexcept {
+    DispatchDepthGuard guard(g_chickenFollowDispatchDepth);
     if (type != polyhook::CallbackType::Pre || !g_chickenFollowUse.policy.WantsHook() || !parameters) {
         return polyhook::ResultType::Ignored;
     }
@@ -761,11 +803,10 @@ bool HookUseTarget(UseTargetCallback callback) noexcept {
     if (!callback || (g_useTarget.owner && g_useTarget.owner != callback)) {
         return false;
     }
-    g_useTarget.owner = callback;
     try {
         return InstallUseTargetHook(callback);
     } catch (...) {
-        (void)RemoveUseTargetHook();
+        (void)RemoveUseTargetHook(false);
         return false;
     }
 }
@@ -777,11 +818,11 @@ bool UnhookUseTarget(UseTargetCallback callback) noexcept {
     if (UseTargetEmpty()) {
         return true;
     }
-    if (!g_useTarget.owner && !g_useTarget.callback) return RemoveUseTargetHook();
+    if (!g_useTarget.owner && !g_useTarget.callback) return RemoveUseTargetHook(true);
     if (callback != g_useTarget.owner) {
         return false;
     }
-    return RemoveUseTargetHook();
+    return RemoveUseTargetHook(true);
 }
 
 bool HasHealthshotSupport() noexcept {
@@ -801,12 +842,10 @@ bool HookHealthshot(HealthshotCanUseCallback canUse, HealthshotEffectCallback ef
         (g_healthshot.effectOwner && g_healthshot.effectOwner != effect)) {
         return false;
     }
-    g_healthshot.canUseOwner = canUse;
-    g_healthshot.effectOwner = effect;
     try {
         return InstallHealthshotHooks(canUse, effect);
     } catch (...) {
-        (void)RemoveHealthshotHooks();
+        (void)RemoveHealthshotHooks(false);
         return false;
     }
 }
@@ -818,11 +857,11 @@ bool UnhookHealthshot(HealthshotCanUseCallback canUse, HealthshotEffectCallback 
     if (HealthshotEmpty()) {
         return true;
     }
-    if (!g_healthshot.canUseOwner && !g_healthshot.effectOwner) return RemoveHealthshotHooks();
+    if (!g_healthshot.canUseOwner && !g_healthshot.effectOwner) return RemoveHealthshotHooks(true);
     if (canUse != g_healthshot.canUseOwner || effect != g_healthshot.effectOwner) {
         return false;
     }
-    return RemoveHealthshotHooks();
+    return RemoveHealthshotHooks(true);
 }
 
 bool HasChickenFollowBlockSupport() noexcept {
@@ -836,7 +875,7 @@ bool HasChickenFollowBlockSupport() noexcept {
 bool SetChickenFollowBlocking(bool active) noexcept {
     if (!active) {
         g_chickenFollowUse.policy.all = false;
-        return ReleaseChickenFollowUseHook();
+        return ReleaseChickenFollowUseHook(true);
     }
     try {
         if (ChickenFollowImportsAvailable() && EnableChickenFollowUseHook()) {
@@ -845,7 +884,7 @@ bool SetChickenFollowBlocking(bool active) noexcept {
         }
     } catch (...) {
     }
-    (void)ReleaseChickenFollowUseHook();
+    (void)ReleaseChickenFollowUseHook(true);
     return false;
 }
 
@@ -853,7 +892,7 @@ bool SetChickenUseBlocked(std::int32_t handle, bool blocked) noexcept {
     try {
         if (!blocked) {
             g_chickenFollowUse.policy.chickens.erase(handle);
-            return ReleaseChickenFollowUseHook();
+            return ReleaseChickenFollowUseHook(true);
         }
         if (handle != kInvalidHandle && ChickenFollowImportsAvailable() &&
             CurrentChickenUseHandle(s2sdk::EntHandleToEntPointer(handle)) == handle &&
@@ -863,16 +902,46 @@ bool SetChickenUseBlocked(std::int32_t handle, bool blocked) noexcept {
         }
     } catch (...) {
     }
-    (void)ReleaseChickenFollowUseHook();
+    (void)ReleaseChickenFollowUseHook(true);
     return false;
 }
 
 bool ShutdownInteractions() noexcept {
-    const bool useClean = RemoveUseTargetHook();
-    const bool healthshotClean = RemoveHealthshotHooks();
+    const bool useClean = RemoveUseTargetHook(false);
+    const bool healthshotClean = RemoveHealthshotHooks(false);
     g_chickenFollowUse.policy = {};
-    const bool chickenFollowClean = ReleaseChickenFollowUseHook();
+    const bool chickenFollowClean = ReleaseChickenFollowUseHook(false);
     return useClean && healthshotClean && chickenFollowClean;
+}
+
+void FlushDeferredInteractionDetaches() noexcept {
+    if (!g_deferredDetachReady.exchange(false, std::memory_order_acq_rel)) return;
+    bool retry = false;
+    if (g_useTargetDetachPending) {
+        if (g_useTarget.owner || g_useTarget.callback) {
+            g_useTargetDetachPending = false;
+        } else if (!RemoveUseTargetHook(false)) {
+            retry = true;
+        }
+    }
+    if (g_healthshotDetachPending) {
+        if (g_healthshot.canUseOwner || g_healthshot.effectOwner ||
+            g_healthshot.canUseCallback || g_healthshot.effectCallback) {
+            g_healthshotDetachPending = false;
+        } else if (!RemoveHealthshotHooks(false)) {
+            retry = true;
+        }
+    }
+    if (g_chickenFollowDetachPending) {
+        if (g_chickenFollowUse.policy.WantsHook()) {
+            g_chickenFollowDetachPending = false;
+        } else if (!RemoveChickenFollowUseHook(false)) {
+            retry = true;
+        }
+    }
+    if (retry) {
+        g_deferredDetachReady.store(true, std::memory_order_release);
+    }
 }
 
 } // namespace funrounds::native::detail

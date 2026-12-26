@@ -11,5 +11,6 @@ bool HasFullMagazineReloadSupport() noexcept;
 
 // Closes admission and removes all owned callbacks before provider teardown.
 bool ShutdownReloadSync() noexcept;
+void FlushDeferredReloadSyncDetaches() noexcept;
 
 } // namespace funrounds::native::detail

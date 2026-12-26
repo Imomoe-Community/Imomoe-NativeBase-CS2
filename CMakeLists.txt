@@ -301,7 +301,7 @@ if(FUNROUNDS_NATIVE_BUILD_TESTS)
     target_sources(custom_hud_menu_backend_test PRIVATE src/custom_hud_menu.cpp)
     target_sources(command_assist_hook_test PRIVATE ${native_proto_sources})
     if(WIN32)
-        set_tests_properties(ground_reverse_hook_test world_shot_contact_test PROPERTIES ENVIRONMENT_MODIFICATION
+        set_tests_properties(ground_reverse_hook_test private_volume_test world_shot_contact_test PROPERTIES ENVIRONMENT_MODIFICATION
             "PATH=path_list_prepend:${FUNROUNDS_S2SDK_SOURCE_DIR}/external/sourcesdk/lib/win64")
     endif()
 endif()

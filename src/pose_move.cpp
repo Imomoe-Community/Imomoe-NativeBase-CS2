@@ -3,6 +3,7 @@
 
 #include "pose_move.hpp"
 
+#include <atomic>
 #include <cstdint>
 #include <cstring>
 #include <thread>
@@ -42,6 +43,17 @@ struct Step {
     unsigned nested{};
 };
 thread_local Step g_step;
+PairedDispatchTracker g_moveDispatch;
+thread_local unsigned g_moveLocalInFlight{};
+std::atomic<unsigned> g_groundDispatchDepth{};
+bool g_assistDetachPending{};
+bool g_groundDetachPending{};
+std::atomic<bool> g_deferredDetachReady{};
+
+bool DetourBusy() noexcept {
+    return g_step.move != nullptr || g_moveDispatch.IsBusy() ||
+           g_groundDispatchDepth.load(std::memory_order_acquire) != 0;
+}
 
 template <typename T>
 T Read(const std::byte* object, SchemaField field) noexcept {
@@ -96,6 +108,16 @@ int LivingPlayerSlot(const std::byte* pawn, std::int32_t controllerHandle) {
 
 Result MoveStep(polyhook::HookHandle, polyhook::ParametersHandle params, std::int32_t,
                 polyhook::ReturnHandle, Phase phase) noexcept {
+    DispatchDepthGuard guard(g_moveDispatch.callbackDepth);
+    struct PostLeave {
+        bool active{};
+        ~PostLeave() {
+            if (active) g_moveDispatch.LeavePost(g_moveLocalInFlight);
+        }
+    } postLeave{phase == Phase::Post};
+    if (phase == Phase::Pre) {
+        g_moveDispatch.EnterPre(g_moveLocalInFlight);
+    }
     if (std::this_thread::get_id() != g_state.gameThread) return Result::Ignored;
     if (phase == Phase::Post) {
         if (g_step.nested) {
@@ -125,7 +147,7 @@ Result MoveStep(polyhook::HookHandle, polyhook::ParametersHandle params, std::in
         float forward = move->m_flForwardMove;
         float side = move->m_flSideMove;
         float vertical = move->m_vecVelocity.z;
-        const auto buttons = s2sdk::GetClientButtons(slot, 0);
+        const auto buttons = s2sdk::GetClientButtons(slot, 0) | s2sdk::GetClientButtons(slot, 2);
         const bool grounded = (s2sdk::GetClientFlags(slot) & 1) != 0;
         if (g_state.assist(slot, pawnHandle, controllerHandle, buttons, grounded, forward, side, vertical)) {
             g_step = {move, move->m_flForwardMove, move->m_flSideMove, forward, side, 0};
@@ -142,6 +164,7 @@ Result MoveStep(polyhook::HookHandle, polyhook::ParametersHandle params, std::in
 
 Result GroundStep(polyhook::HookHandle, polyhook::ParametersHandle params, std::int32_t,
                   polyhook::ReturnHandle, Phase) noexcept {
+    DispatchDepthGuard guard(g_groundDispatchDepth);
     if (g_state.world == -1 || std::this_thread::get_id() != g_state.gameThread || !params) return Result::Ignored;
     try {
         auto* pawn = MovementPawn(params);
@@ -167,17 +190,30 @@ Result GroundStep(polyhook::HookHandle, polyhook::ParametersHandle params, std::
     return Result::Ignored;
 }
 
-bool DetachAssist() {
+bool DetachAssist(bool allowDefer = false) {
     g_state.assist = nullptr;
-    if (g_step.move) return false;
+    if (DetourBusy()) {
+        g_assistDetachPending = true;
+        g_deferredDetachReady.store(true, std::memory_order_release);
+        return allowDefer;
+    }
     DetourSlot slot(g_state.address, g_state.hook);
-    return slot.Remove(Phase::Pre, MoveStep) && slot.Remove(Phase::Post, MoveStep) && slot.Release();
+    const bool clean = slot.Remove(Phase::Pre, MoveStep) && slot.Remove(Phase::Post, MoveStep) && slot.Release();
+    if (clean) g_assistDetachPending = false;
+    return clean;
 }
 
-bool DetachGroundSupport() {
+bool DetachGroundSupport(bool allowDefer = false) {
     g_state.world = -1;
+    if (DetourBusy()) {
+        g_groundDetachPending = true;
+        g_deferredDetachReady.store(true, std::memory_order_release);
+        return allowDefer;
+    }
     DetourSlot slot(g_state.address, g_state.hook);
-    return slot.Remove(Phase::Post, GroundStep) && slot.Release();
+    const bool clean = slot.Remove(Phase::Post, GroundStep) && slot.Release();
+    if (clean) g_groundDetachPending = false;
+    return clean;
 }
 
 bool AcquireStep(DetourSlot& slot) {
@@ -191,21 +227,22 @@ bool AcquireStep(DetourSlot& slot) {
 }
 
 bool SetAssist(bool active, Assist assist) {
-    if (!active) return (!g_state.assist || g_state.assist == assist) && DetachAssist();
+    if (!active) return (!g_state.assist || g_state.assist == assist) && DetachAssist(true);
     if (!assist || !ResolveAssist()) return false;
     if (g_state.assist) return g_state.assist == assist;
     DetourSlot slot(g_state.address, g_state.hook);
     if (!AcquireStep(slot)) return false;
     if (!slot.Add(Phase::Post, MoveStep) || !slot.Add(Phase::Pre, MoveStep)) {
-        (void)DetachAssist();
+        (void)DetachAssist(false);
         return false;
     }
+    g_assistDetachPending = false;
     g_state.assist = assist;
     return true;
 }
 
 bool SetGroundSupport(bool active) {
-    if (!active) return DetachGroundSupport();
+    if (!active) return DetachGroundSupport(true);
     if (g_state.world != -1) return true;
     if (!ResolveGroundSupport()) return false;
     const auto handle = s2sdk::EntIndexToEntHandle(0);
@@ -214,9 +251,10 @@ bool SetGroundSupport(bool active) {
     DetourSlot slot(g_state.address, g_state.hook);
     if (!AcquireStep(slot)) return false;
     if (!slot.Add(Phase::Post, GroundStep)) {
-        (void)DetachGroundSupport();
+        (void)DetachGroundSupport(false);
         return false;
     }
+    g_groundDetachPending = false;
     g_state.world = handle;
     return true;
 }
@@ -225,13 +263,39 @@ bool SetGroundSupport(bool active) {
 
 bool ShutdownPoseMove() noexcept {
     try {
-        const bool assist = DetachAssist();
-        const bool ground = DetachGroundSupport();
+        const bool assist = DetachAssist(false);
+        const bool ground = DetachGroundSupport(false);
         if (!assist || !ground) return false;
         g_state = {};
         return true;
     } catch (...) {
         return false;
+    }
+}
+
+void FlushDeferredPoseMoveDetaches() noexcept {
+    if (!g_deferredDetachReady.exchange(false, std::memory_order_acq_rel)) return;
+    try {
+        bool retry = false;
+        if (g_assistDetachPending) {
+            if (g_state.assist != nullptr) {
+                g_assistDetachPending = false;
+            } else if (!DetachAssist(false)) {
+                retry = true;
+            }
+        }
+        if (g_groundDetachPending) {
+            if (g_state.world != -1) {
+                g_groundDetachPending = false;
+            } else if (!DetachGroundSupport(false)) {
+                retry = true;
+            }
+        }
+        if (retry) {
+            g_deferredDetachReady.store(true, std::memory_order_release);
+        }
+    } catch (...) {
+        g_deferredDetachReady.store(true, std::memory_order_release);
     }
 }
 

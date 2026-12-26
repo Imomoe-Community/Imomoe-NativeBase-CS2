@@ -28,5 +28,6 @@ bool ProbeChickenFollowSharedDetour() noexcept;
 #endif
 
 bool ShutdownInteractions() noexcept;
+void FlushDeferredInteractionDetaches() noexcept;
 
 } // namespace funrounds::native::detail
